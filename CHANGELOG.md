@@ -3,6 +3,10 @@
 Boreas shows these notes from the **Release notes** link when a new version is available.
 Newest version first.
 
+## Unreleased
+
+- **The installer names the right packages on Fedora.** When something is missing, it shows the `dnf` command there instead of the `pacman` one
+
 ## 0.1.14
 
 - **Keyboard color on TUF laptops.** TUF models have no Aura USB device, so Boreas now lights the keyboard through the firmware. Static, breathe, cycle and strobe work with one color, and so do the colors that follow the CPU temperature, GPU mode or battery. Tested on a TUF A15 FA506QM

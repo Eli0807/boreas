@@ -458,6 +458,22 @@ esac
         self.assertEqual(module.read_text(), 'package module\n')
         self.assertFalse(source.parent.exists())
 
+    def test_missing_package_hints_follow_the_distribution(self):
+        self.enable_smu()
+        path = self.restricted_path('dkms')
+        self.fake('python3', 'case "$*" in *PySide6*) exit 1 ;; esac\n')
+        arch = self.run_live(PATH=path)
+        self.assertEqual(arch.returncode, 0, arch.stderr)
+        self.assertIn('sudo pacman -S pyside6)', arch.stdout)
+        self.assertIn('sudo pacman -S dkms linux-headers)', arch.stdout)
+        self.assertNotIn('dnf', arch.stdout)
+        self.fake('dnf', 'exit 0\n')
+        fedora = self.run_live(PATH=path)
+        self.assertEqual(fedora.returncode, 0, fedora.stderr)
+        self.assertIn('sudo dnf install python3-pyside6)', fedora.stdout)
+        self.assertIn('sudo dnf install dkms kernel-devel)', fedora.stdout)
+        self.assertNotIn('pacman', fedora.stdout)
+
     def test_smu_stale_dkms_entries_leave_foreign_module_intact(self):
         for status in ('boreas-smu/1: added\n',
                        'boreas-smu/1, test-kernel, x86_64: added\n',
@@ -981,9 +997,9 @@ class PackagingTests(InstallTestCase):
             text, re.S)
         self.assertIsNotNone(warnings, 'PySide6 and QtSvg need separate dependency checks')
         self.assertIn('Warning: the UI needs PySide6', warnings.group('pyside6'))
-        self.assertIn('pacman -S pyside6', warnings.group('pyside6'))
+        self.assertIn('pkg_hint pyside6 python3-pyside6', warnings.group('pyside6'))
         self.assertIn('Warning: the UI needs QtSvg', warnings.group('qtsvg'))
-        self.assertIn('pacman -S qt6-svg', warnings.group('qtsvg'))
+        self.assertIn('pkg_hint qt6-svg qt6-qtsvg', warnings.group('qtsvg'))
 
     def test_legacy_packager_environment_is_ignored(self):
         result = self.run_install(BOREAS_GPU_ENGINE='none', BOREAS_GPU_ENGINE_URL='https://invalid.invalid/x')
