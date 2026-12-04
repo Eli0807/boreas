@@ -118,21 +118,31 @@ printf '[General]\nlanguage=%s\n' "$lang" > "$CONF"
 chmod 644 "$CONF"
 echo "Language: $lang (each user can change it from the globe button in the window)"
 
+# The install command for a missing package: $1 is its name on Arch/CachyOS, $2 on Fedora
+pkg_hint() {
+    if command -v dnf >/dev/null 2>&1; then
+        echo "Fedora: sudo dnf install $2"
+    else
+        echo "Arch/CachyOS: sudo pacman -S $1"
+    fi
+}
+
 # UI dependencies (the service only needs python3)
 if ! python3 -I -c "import PySide6" 2>/dev/null; then
-    echo "Warning: the UI needs PySide6 (Arch/CachyOS: sudo pacman -S pyside6)"
+    echo "Warning: the UI needs PySide6 ($(pkg_hint pyside6 python3-pyside6))"
 elif ! python3 -I -c "import PySide6.QtSvg" 2>/dev/null; then
-    echo "Warning: the UI needs QtSvg (Arch/CachyOS: sudo pacman -S qt6-svg)"
+    echo "Warning: the UI needs QtSvg ($(pkg_hint qt6-svg qt6-qtsvg))"
 fi
 [ -d /usr/lib/qt6/plugins/platforms ] && ! ls /usr/lib/qt6/plugins/platforms/*wayland* >/dev/null 2>&1 &&
-    echo "Warning: qt6-wayland is recommended for a sharp UI on Wayland (sudo pacman -S qt6-wayland)"
+    echo "Warning: qt6-wayland is recommended for a sharp UI on Wayland ($(pkg_hint qt6-wayland qt6-qtwayland))"
 case "$lang" in
-    zh|ja) fl="$lang"; pkg=noto-fonts-cjk ;;
-    hi|ar) fl="$lang"; pkg=noto-fonts ;;
+    zh|ja) fl="$lang"; pkg=noto-fonts-cjk; fedora_pkg=google-noto-sans-cjk-fonts ;;
+    hi) fl="$lang"; pkg=noto-fonts; fedora_pkg=google-noto-sans-devanagari-fonts ;;
+    ar) fl="$lang"; pkg=noto-fonts; fedora_pkg=google-noto-sans-arabic-fonts ;;
     *) fl="" ;;
 esac
 if [ -n "$fl" ] && command -v fc-list >/dev/null && [ -z "$(fc-list :lang="$fl" 2>/dev/null | head -n1)" ]; then
-    echo "Warning: no font found for '$lang' (sudo pacman -S $pkg)"
+    echo "Warning: no font found for '$lang' ($(pkg_hint "$pkg" "$fedora_pkg"))"
 fi
 
 # Optional: the CPU's own temperature ceiling through the boreas_smu kernel module (smu/, DKMS).
@@ -212,7 +222,7 @@ if [ -f /etc/boreas/smu ]; then
         : # use the other package's module without unloading or rebuilding it
     elif ! command -v dkms >/dev/null 2>&1; then
         echo "Warning: the CPU temperature ceiling needs dkms and the kernel headers" \
-            "(Arch/CachyOS: sudo pacman -S dkms linux-headers); using power-feedback; BOREAS_SMU=0 switches it off"
+            "($(pkg_hint "dkms linux-headers" "dkms kernel-devel")); using power-feedback; BOREAS_SMU=0 switches it off"
     else
         install -d "/usr/src/$SMU_PKG-$SMU_VER"
         install -m644 "$SRC/smu/boreas_smu.c" "$SRC/smu/Makefile" "$SRC/smu/dkms.conf" "/usr/src/$SMU_PKG-$SMU_VER/"
