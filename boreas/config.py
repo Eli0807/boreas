@@ -12,6 +12,10 @@ from . import aura, hw
 
 PATH = os.environ.get("BOREAS_CONFIG", "/etc/boreas/config.json")
 MAX_MODES = 20
+KEY_ACTIONS = {"rog_key": ("open", "next_mode", "none"), "fan_key": ("next_mode", "none")}
+FAN_LED_VALUES = ("mode", "off")
+MAX_KBD_PROFILES = 20
+MAX_GAME_PROFILES = 50
 
 BUILTIN = {
     hw.SILENT: "Silent",
@@ -32,6 +36,7 @@ def _mode_entry(base: int, name: str) -> dict:
         "power_apply": False,
         "ppt": {},
         "nv": {},
+        "battery": None,  # None = use the AC limits on battery too
         "cpu_temp": None,  # °C software target; None = no feedback power control
         "cpu_boost": "default",  # default | disabled | efficient | balanced | aggressive | max
         "cpu_governor": "default",  # default | powersave | performance (cpufreq governor)
@@ -52,6 +57,25 @@ def _curve(v) -> list | None:
 POWER_NAMES = {"ppt": hw.PPT_ATTRS, "nv": hw.NV_ATTRS}
 
 
+def _battery(value) -> bool:
+    return value is None or (isinstance(value, dict) and all(
+        key in POWER_NAMES and isinstance(values, dict) and all(
+            name in POWER_NAMES[key] and (v is None or _int(v)) for name, v in values.items())
+        for key, values in value.items()))
+
+
+def effective_power(mode: dict, ac: bool) -> tuple[dict, dict]:
+    """Battery overrides fall back to the AC value for each missing or unset attribute."""
+    battery = None if ac else mode.get("battery")
+    result = []
+    for key in ("ppt", "nv"):
+        values = dict(mode.get(key) or {})
+        if battery is not None:
+            values.update({n: v for n, v in battery.get(key, {}).items() if v is not None})
+        result.append(values)
+    return tuple(result)
+
+
 def check_mode_fields(data) -> None:
     """Type checks for mode fields arriving over the socket; ValueError names the field.
 
@@ -66,6 +90,8 @@ def check_mode_fields(data) -> None:
         elif key in ("ppt", "nv"):
             ok = isinstance(value, dict) and all(k in POWER_NAMES[key] and (v is None or _int(v))
                                                  for k, v in value.items())
+        elif key == "battery":
+            ok = _battery(value)
         elif key.startswith("fan_"):
             ok = value is None or isinstance(value, list)
         else:
@@ -93,6 +119,9 @@ def sanitize_mode(entry: dict) -> dict:
         entry[key] = {k: v for k, v in values.items() if k in POWER_NAMES[key] and (v is None or _int(v))}
     for key in ("fan_cpu", "fan_gpu", "fan_mid"):
         entry[key] = _curve(entry.get(key))
+    if not _battery(entry.get("battery")):
+        entry["battery"] = None
+    entry.setdefault("battery", None)
     for key in ("fans_apply", "power_apply"):
         entry[key] = bool(entry.get(key))
     return entry
@@ -108,10 +137,82 @@ def _zones(v, needed: bool) -> bool:
     return isinstance(v, list) and len(v) == aura.ZONE_COUNT and all(_color(c) for c in v)
 
 
+def valid_profile_id(value) -> bool:
+    return (isinstance(value, str) and value.isascii() and value.isdigit()
+            and not value.startswith("0"))
+
+
+def valid_profile_name(value) -> bool:
+    return isinstance(value, str) and value.isprintable() and 1 <= len(value.strip()) <= 40
+
+
+def valid_game_match(value) -> bool:
+    return (isinstance(value, str) and 1 <= len(value) <= 64 and value == value.strip()
+            and value.isprintable() and value == value.lower() and not any(c in value for c in ("/", "\\", "\0")))
+
+
+def normalize_game_match(value) -> str:
+    if not isinstance(value, str) or not value.isprintable():
+        raise ValueError("Invalid game executable name")
+    value = value.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if not valid_game_match(value):
+        raise ValueError("Invalid game executable name")
+    return value
+
+
+def sanitize_keyboard_profiles(data: dict) -> None:
+    profiles = {}
+    stored = data.get("kbd_profiles")
+    for key, entry in (stored.items() if isinstance(stored, dict) else ()):
+        if not valid_profile_id(key) or not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not valid_profile_name(name):
+            continue
+        check = {"aura": entry.get("aura")}
+        sanitize_aura(check)
+        if check["aura"] is None:
+            continue
+        brightness = entry.get("brightness")
+        if brightness is not None and not (_int(brightness) and 0 <= brightness <= 3):
+            continue
+        profiles[key] = {"name": name.strip(), "aura": copy.deepcopy(check["aura"]),
+                         "brightness": brightness}
+        if len(profiles) == MAX_KBD_PROFILES:
+            break
+    data["kbd_profiles"] = profiles
+    active = data.get("kbd_profile_active")
+    data["kbd_profile_active"] = active if isinstance(active, str) and active in profiles else None
+    base = data.get("kbd_base")
+    if isinstance(base, dict) and isinstance(base.get("aura"), dict):
+        check = {"aura": dict(base["aura"])}
+        sanitize_aura(check)
+        level = base.get("brightness")
+        if not (type(level) is int and 0 <= level <= 3):
+            level = None
+        base = {"aura": check["aura"], "brightness": level} if check["aura"] is not None else None
+    else:
+        base = None
+    data["kbd_base"] = base
+    bindings, seen = [], set()
+    stored = data.get("game_profiles")
+    for entry in (stored if isinstance(stored, list) else ()):
+        if not isinstance(entry, dict):
+            continue
+        match, profile = entry.get("match"), entry.get("profile")
+        if not valid_game_match(match) or not isinstance(profile, str) or profile not in profiles or match in seen:
+            continue
+        bindings.append({"match": match, "profile": profile})
+        seen.add(match)
+        if len(bindings) == MAX_GAME_PROFILES:
+            break
+    data["game_profiles"] = bindings
+
+
 def sanitize_settings(data: dict) -> None:
     """The settings outside the modes: a value of the wrong shape falls back to its default."""
     for key, value in DEFAULT.items():
-        data.setdefault(key, value)
+        data.setdefault(key, copy.deepcopy(value))
     for key in ("mode", "mode_ac", "mode_battery"):
         if not _int(data[key]) or str(data[key]) not in data["modes"]:
             data[key] = DEFAULT[key]
@@ -128,7 +229,13 @@ def sanitize_settings(data: dict) -> None:
     for key in ("charge_limit", "kbd_brightness", "overdrive"):
         if not _int(data[key]):
             data[key] = None
+    for key, choices in KEY_ACTIONS.items():
+        if data[key] not in choices:
+            data[key] = DEFAULT[key]
+    if data["fan_led"] not in FAN_LED_VALUES:
+        data["fan_led"] = DEFAULT["fan_led"]
     sanitize_aura(data)
+    sanitize_keyboard_profiles(data)
 
 
 def sanitize_aura(data: dict) -> None:
@@ -139,6 +246,13 @@ def sanitize_aura(data: dict) -> None:
             and isinstance(a.get("speed", "normal"), str) and a.get("speed", "normal") in aura.SPEEDS
             and _zones(a.get("zones"), needed=a["mode"] == aura.ZONES)):
         data["aura"] = None
+        return
+    if "keys" in a or a["mode"] == aura.KEYS:
+        from .keylayout import LAYOUTS
+        known = LAYOUTS["strix17"]["leds"]
+        colors = a.get("keys")
+        a["keys"] = {k: list(c) for k, c in colors.items() if k in known and _color(c)} \
+            if isinstance(colors, dict) else {}
 
 
 DEFAULT = {
@@ -151,7 +265,14 @@ DEFAULT = {
     "charge_limit": None,
     "kbd_brightness": None,
     "aura": None,
+    "kbd_profiles": {},
+    "kbd_profile_active": None,
+    "kbd_base": None,
+    "game_profiles": [],
     "overdrive": None,
+    "rog_key": "open",
+    "fan_key": "next_mode",
+    "fan_led": "mode",
 }
 
 

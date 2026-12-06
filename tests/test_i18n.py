@@ -17,7 +17,8 @@ from boreas.translations import MESSAGES, ORDER, _T  # noqa: E402
 def gui_sources() -> set:
     """Texts translated with _("...") in the UI code and the values of constant tables used with _()."""
     keys = set()
-    for f in ("boreas/gui/app.py", "boreas/gui/fans.py", "boreas/i18n.py"):
+    for f in ("boreas/gui/app.py", "boreas/gui/fans.py", "boreas/gui/profile.py", "boreas/gui/keys.py",
+              "boreas/gui/lighting.py", "boreas/i18n.py"):
         with open(os.path.join(ROOT, f), encoding="utf-8") as fh:
             tree = ast.parse(fh.read())
         for n in ast.walk(tree):
@@ -25,8 +26,9 @@ def gui_sources() -> set:
                     and isinstance(n.args[0], ast.Constant):
                 keys.add(n.args[0].value)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from boreas.gui import app as A, fans as F
-    keys |= {l for _, l in A.GPU_LABELS + A.AURA_MODES + A.AURA_SPEEDS}
+    from boreas.gui import app as A, fans as F, lighting as L
+    keys |= {l for _, l in A.GPU_LABELS + L.AURA_SPEEDS}
+    keys |= set(L.AURA_LABELS.values())
     keys |= set(A.GPU_HINTS.values()) | set(A.THEME_NAMES.values())
     keys |= {t for p in A.PAGES.values() for t in p} - {"Boreas"}
     keys |= set(i18n.BUILTIN_NAMES.values())
@@ -160,6 +162,60 @@ class TestLookup(unittest.TestCase):
                          "Ertelenen Eco modu uygulanamadı: [Errno 5] I/O error")
         self.assertEqual(i18n.tr_msg("Could not apply aura: Aura keyboard not found"),
                          "aura uygulanamadı: Aura klavye bulunamadı")
+
+    def test_keyboard_profile_messages_have_real_translations(self):
+        sources = ("Profile", "Profile: {name}", "Edit profile", "Edit key colors…", "Edit...", "More", "Add game...", "Add executable...",
+                   "Pick running game...", "Remove", "Executable", "No running programs found.",
+                   "No keyboard lighting to save", "Too many keyboard profiles",
+                   "Unknown keyboard profile", "The keyboard profile changed", "Invalid game executable name",
+                   "Too many game profiles",
+                   "Could not apply the game keyboard profile: {e}", "Invalid keyboard profile name",
+                   "Invalid keyboard profile id", "Delete keyboard profile {name}?",
+                   "Profile name must be 1 to 40 characters.", "Default", "Rename", "Duplicate",
+                   "Delete", "Games", "now: {game}", "New profile", "Profile name:", "{name} copy",
+                   "A keyboard profile with this name already exists")
+        for lang in ORDER:
+            i18n.set_language(lang)
+            for source in sources:
+                with self.subTest(lang=lang, source=source):
+                    self.assertNotEqual(i18n.tr_msg(source), source)
+
+    def test_keyboard_profile_redesign_uses_requested_turkish(self):
+        expected = {"Per-key colors": "Tuş tuş renk", "Profile: {name}": "Profil: {name}",
+                    "Edit profile": "Profili düzenle", "Edit key colors…": "Tuş renklerini düzenle…",
+                    "Edit...": "Düzenle…", "More": "Daha fazla",
+                    "The keyboard profile changed": "Klavye profili değişti",
+                    "Add game...": "Oyun ekle…", "Remove": "Kaldır",
+                    "Default": "Varsayılan", "Rename": "Yeniden adlandır",
+                    "Duplicate": "Çoğalt", "Delete": "Sil", "Games": "Oyunlar",
+                    "now: {game}": "şu an: {game}", "New profile": "Yeni profil", "Profile name:": "Profil adı:",
+                    "{name} copy": "{name} kopya",
+                    "A keyboard profile with this name already exists": "Bu adda bir klavye profili zaten var"}
+        i18n.set_language("tr")
+        for source, translated in expected.items():
+            with self.subTest(source=source):
+                self.assertEqual(i18n.tr_msg(source), translated)
+
+    def test_fan_led_messages_are_translated(self):
+        expected = {"Fan key color": "Fan rengi", "Follows mode": "Moda göre", "Off": "Kapalı",
+                    "Invalid fan key color setting": "Geçersiz fan tuşu rengi ayarı"}
+        for lang in ORDER:
+            i18n.set_language(lang)
+            for source, turkish in expected.items():
+                with self.subTest(lang=lang, source=source):
+                    text = i18n.tr_msg(source)
+                    self.assertNotEqual(text, source)
+                    if lang == "tr":
+                        self.assertEqual(text, turkish)
+
+    def test_game_keyboard_error_uses_specific_template_and_translates_detail(self):
+        source = "Could not apply the game keyboard profile: {e}"
+        detail = "Aura keyboard not found"
+        for lang in ORDER:
+            with self.subTest(lang=lang):
+                i18n.set_language(lang)
+                self.assertEqual(i18n.tr_msg(source.format(e=detail)),
+                                 MESSAGES[source][lang].format(e=MESSAGES[detail][lang]))
 
     def test_gpu_engine_errors_are_translated(self):
         """What the GPU card and the backend switch can show must not stay in English."""

@@ -1,0 +1,226 @@
+"""Lighting controls shared by the keyboard card and the profile editor."""
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QColorDialog, QComboBox, QHBoxLayout, QPushButton, QSizePolicy, QSlider, QWidget
+
+from ..i18n import _
+from .common import u, uv
+from .widgets import hline, row
+
+
+KBD_ROW_HEIGHT = 46
+KBD_COLUMN_WIDTH = 340
+
+
+def fixed_combo(width: int) -> QComboBox:
+    combo = QComboBox()
+    combo.setFixedWidth(u(width))
+    combo.setCursor(Qt.PointingHandCursor)
+    return combo
+
+
+AURA_MODES = [("static", "Static"), ("breathe", "Breathe"), ("cycle", "Color cycle"),
+              ("rainbow", "Rainbow"), ("strobe", "Strobe")]   # until the service says what the keyboard has
+AURA_LABELS = {**dict(AURA_MODES), "zones": "Zones", "star": "Star", "rain": "Rain", "highlight": "Highlight",
+               "laser": "Laser", "ripple": "Ripple", "comet": "Comet", "flash": "Flash",
+               "heatmap": "Heatmap", "gpu": "GPU mode", "battery": "Battery",
+               "keys": "Per-key colors"}
+AURA_ZONE_COUNT = 4
+AURA_TWO_COLORS = ("breathe",)  # the effects that use the second color
+
+
+def aura_two_colors(mode, status) -> bool:
+    """Whether the effect takes a second color. The firmware path of a TUF keyboard takes one, also for breathe."""
+    return mode in AURA_TWO_COLORS and not (status or {}).get("aura_one_color")
+
+
+AURA_NO_COLOR = ("zones", "heatmap", "gpu", "battery", "keys")  # colors have their own controls
+AURA_NO_SPEED = ("static", "zones", "keys", "heatmap", "gpu", "battery")  # nothing moves, so no speed
+AURA_SPEEDS = [("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")]
+
+
+class KeyboardLighting:
+    def _build_lighting(self, lay, edit_keys=None):
+        main_card = edit_keys is not None
+        self.aura_keys_button = None
+        self.aura_mode = QComboBox()
+        self.aura_mode.setCursor(Qt.PointingHandCursor)
+        if main_card:
+            self.aura_mode.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        else:
+            self.aura_mode.setFixedWidth(u(266))
+        for k, label in AURA_MODES:
+            self.aura_mode.addItem(_(label), k)
+        self.aura_speed = fixed_combo(KBD_COLUMN_WIDTH)
+        for k, label in AURA_SPEEDS:
+            self.aura_speed.addItem(_(label), k)
+        self.aura_color = QPushButton()
+        self.aura_color.setFixedSize(u(60), uv(40))
+        self.aura_color.setCursor(Qt.PointingHandCursor)
+        self.aura_color.clicked.connect(self.pick_color)
+        self.color = QColor(self.settings.value("aura_color", "#ff0000"))
+        # the second color of the effects that fade between two; None = the same as the first
+        self.aura_color2 = QPushButton()
+        self.aura_color2.setFixedSize(u(60), uv(40))
+        self.aura_color2.setCursor(Qt.PointingHandCursor)
+        self.aura_color2.setToolTip(_("Second color"))
+        self.aura_color2.clicked.connect(self.pick_color2)
+        saved = self.settings.value("aura_color2", "")
+        self.color2 = QColor(saved) if saved and QColor(saved).isValid() else None
+        # one color per keyboard zone, left to right
+        saved = [QColor(x) for x in str(self.settings.value("aura_zones", "")).split(",") if x]
+        ok = len(saved) == AURA_ZONE_COUNT and all(c.isValid() for c in saved)
+        self.zone_colors = saved if ok else [QColor(self.color) for _i in range(AURA_ZONE_COUNT)]
+        self.aura_zone_buttons = []
+        zones = QHBoxLayout()
+        zones.setSpacing(0 if main_card else u(10))
+        for i in range(AURA_ZONE_COUNT):
+            if main_card and i:
+                zones.addStretch(1)
+            b = QPushButton()
+            b.setFixedSize(u(60), uv(40))
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(_("Zone {n}").format(n=i + 1))
+            b.clicked.connect(lambda _checked=False, i=i: self.pick_zone(i))
+            zones.addWidget(b)
+            self.aura_zone_buttons.append(b)
+        self.kbd_level = QSlider(Qt.Horizontal)
+        self.kbd_level.setFixedSize(u(KBD_COLUMN_WIDTH), max(u(28), 22))  # do not clip the handle
+        self.kbd_level.setRange(0, 3)
+        self.kbd_level.setPageStep(1)
+        self.kbd_level.sliderReleased.connect(self.set_kbd)
+        self.kbd_level.actionTriggered.connect(self._brightness_action)
+        effect = QHBoxLayout()
+        effect.setSpacing(u(8 if main_card else 14))
+        effect.addWidget(self.aura_mode, int(main_card))
+        effect.addWidget(self.aura_color)
+        effect.addWidget(self.aura_color2)
+        effect_controls, zone_controls = effect, zones
+        if main_card:
+            self.aura_keys_button = QPushButton(_("Edit..."))
+            self.aura_keys_button.setObjectName("btn")
+            self.aura_keys_button.setFixedHeight(uv(40))
+            self.aura_keys_button.setCursor(Qt.PointingHandCursor)
+            self.aura_keys_button.setToolTip(_("Edit key colors…"))
+            self.aura_keys_button.clicked.connect(edit_keys)
+            effect.addWidget(self.aura_keys_button)
+            effect_controls, zone_controls = QWidget(), QWidget()
+            for controls, layout in ((effect_controls, effect), (zone_controls, zones)):
+                controls.setFixedWidth(u(KBD_COLUMN_WIDTH))
+                layout.setContentsMargins(0, 0, 0, 0)
+                controls.setLayout(layout)
+        self.effect_row = row(_("Effect"), effect_controls, height=KBD_ROW_HEIGHT if main_card else 60)
+        self.aura_zone_row = row(_("Zone colors"), zone_controls, height=KBD_ROW_HEIGHT if main_card else 60)
+        self.aura_zone_line = hline()
+        self.speed_row = row(_("Speed"), self.aura_speed, height=KBD_ROW_HEIGHT if main_card else 58)
+        self.brightness_row = row(_("Brightness"), self.kbd_level, height=KBD_ROW_HEIGHT if main_card else 56)
+        for widget in (self.effect_row, hline(), self.aura_zone_row, self.aura_zone_line,
+                       self.speed_row, hline(), self.brightness_row):
+            lay.addWidget(widget)
+        self.aura_mode.activated.connect(self.set_aura)
+        self.aura_speed.activated.connect(self.set_speed)
+
+    def _render_lighting(self, main, *, profile_changed=False, keep_effect=False):
+        status = self.status
+        available = bool(status.get("aura_device"))
+        for control in (self.effect_row, self.aura_zone_row, self.speed_row):
+            control.setEnabled(available)
+        if self.aura_keys_button is not None:
+            self.aura_keys_button.setEnabled(available and bool(status.get("aura_layout")))
+
+        aura = status.get("aura")
+        if profile_changed or not self.aura_mode.view().isVisible():
+            self._offer_modes(status.get("aura_modes"))
+            if not keep_effect:
+                mode = aura["mode"] if aura else "static"
+                self.aura_mode.setCurrentIndex(max(0, self.aura_mode.findData(mode)))
+            if aura:
+                self.color = QColor(*aura["color"])
+                if profile_changed or aura["mode"] == "breathe":
+                    self.color2 = None
+                if aura.get("color2"):
+                    self.color2 = QColor(*aura["color2"])
+                if aura.get("zones"):
+                    self.zone_colors = [QColor(*z) for z in aura["zones"]]
+            self._paint_color()
+        if profile_changed or not self.aura_speed.view().isVisible():
+            speed = main._held(("aura_speed", status.get("kbd_profile_active")), (aura or {}).get("speed", "normal"))
+            self.aura_speed.setCurrentIndex(max(0, self.aura_speed.findData(speed)))
+
+        kb = status.get("kbd", {})
+        self.kbd_level.setEnabled((kb.get("max") or 0) > 0)
+        if not self.kbd_level.isSliderDown():
+            self.kbd_level.setMaximum(kb.get("max") or 3)
+            if "kbd" in main.hold:
+                self.kbd_level.setValue(main._held("kbd", self.kbd_level.value()))
+            elif kb.get("brightness") is not None:
+                self.kbd_level.setValue(kb["brightness"])
+        self._show_color2()
+
+    def _paint_color(self):
+        for button, color in ((self.aura_color, self.color), (self.aura_color2, self.color2 or self.color),
+                              *zip(self.aura_zone_buttons, self.zone_colors)):
+            button.setStyleSheet(f"QPushButton {{ background:{color.name()}; border:1px solid rgba(0,0,0,0.15);"
+                                 " border-radius:8px; padding:0; }")
+
+    def _show_color2(self):
+        """Only the color controls the chosen effect uses are on screen."""
+        mode = self.aura_mode.currentData()
+        self.aura_color.setVisible(mode not in AURA_NO_COLOR)
+        self.aura_speed.setEnabled(mode not in AURA_NO_SPEED)
+        self.aura_color2.setVisible(aura_two_colors(mode, self.status))
+        self.aura_zone_row.setVisible(mode == "zones")
+        self.aura_zone_line.setVisible(mode == "zones")
+        if self.aura_keys_button is not None:
+            self.aura_keys_button.setVisible(mode == "keys")
+
+    def _offer_modes(self, modes):
+        """The effect list is what the service says this keyboard has."""
+        modes = [m for m in modes or () if m in AURA_LABELS]
+        have = [self.aura_mode.itemData(i) for i in range(self.aura_mode.count())]
+        if not modes or modes == have:
+            return
+        current = self.aura_mode.currentData()
+        self.aura_mode.clear()
+        for m in modes:
+            self.aura_mode.addItem(_(AURA_LABELS[m]), m)
+        self.aura_mode.setCurrentIndex(max(0, self.aura_mode.findData(current)))
+
+    def _color_target(self):
+        return None
+
+    def pick_zone(self, i: int):
+        target = self._color_target()
+        c = QColorDialog.getColor(self.zone_colors[i], self, _("Zone {n}").format(n=i + 1))
+        if c.isValid() and target == self._color_target():
+            self.zone_colors[i] = c
+            self.settings.setValue("aura_zones", ",".join(z.name() for z in self.zone_colors))
+            self._paint_color()
+            self.set_aura()
+
+    def pick_color(self):
+        target = self._color_target()
+        c = QColorDialog.getColor(self.color, self, _("Keyboard color"))
+        if c.isValid() and target == self._color_target():
+            self.color = c
+            self.settings.setValue("aura_color", c.name())
+            self._paint_color()
+            self.set_aura()
+
+    def pick_color2(self):
+        target = self._color_target()
+        c = QColorDialog.getColor(self.color2 or self.color, self, _("Second color"))
+        if c.isValid() and target == self._color_target():
+            self.color2 = c
+            self.settings.setValue("aura_color2", c.name())
+            self._paint_color()
+            self.set_aura()
+
+    def _shown_aura(self, mode):
+        two = self.color2 if aura_two_colors(mode, self.status) else None
+        return {"mode": mode, "color": list(self.color.getRgb()[:3]),
+                "color2": list(two.getRgb()[:3]) if two else None,
+                "zones": [list(z.getRgb()[:3]) for z in self.zone_colors] if mode == "zones" else None,
+                "speed": self.aura_speed.currentData()}
+

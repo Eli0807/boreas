@@ -3,19 +3,27 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import sys
+import time
 
+from .config import FAN_LED_VALUES
 from .daemon import SOCKET
+from .keylayout import LAYOUTS
 
 
 class DaemonError(Exception):
     pass
 
 
-def call(cmd: str, timeout: float = 30, **kw) -> dict:
+def call(cmd: str, timeout: float = 30, *, _stop=None, **kw) -> dict:
+    # wait_key uses timeout as the server's wait duration; leave time to send its answer.
+    if cmd == "wait_key":
+        kw["timeout"] = timeout
+        timeout = min(timeout, 25) + 5
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(timeout)
+        s.settimeout(min(timeout, 0.2) if _stop is not None else timeout)
         try:
             s.connect(SOCKET)
         except OSError as e:
@@ -23,8 +31,18 @@ def call(cmd: str, timeout: float = 30, **kw) -> dict:
         try:
             s.sendall((json.dumps({"cmd": cmd, **kw}) + "\n").encode())
             buf = b""
+            deadline = time.monotonic() + timeout
+            if _stop is not None:
+                s.settimeout(0.2)
             while not buf.endswith(b"\n"):
-                chunk = s.recv(65536)
+                if _stop is not None and _stop.is_set():
+                    raise DaemonError("Request cancelled")
+                try:
+                    chunk = s.recv(65536)
+                except socket.timeout:
+                    if _stop is None or time.monotonic() >= deadline:
+                        raise
+                    continue
                 if not chunk:
                     break
                 buf += chunk
@@ -48,6 +66,12 @@ USAGE = """usage: boreasctl COMMAND
   gpu-backend firmware|cardwire [--start-cardwired]
   charge 40..100          charge limit
   kbd 0..3                keyboard backlight
+  aura keys               use saved per-key colors
+  aura-key list           list valid key ids
+  aura-key <id> <#rrggbb|off> [<id> <#rrggbb|off> ...]
+  rog-key open|next|none  ROG key action
+  fan-key next|none       fan key action
+  fan-led mode|off        fan key color
   cputemp 75..95|default  CPU temperature target of the active mode
   cpufloor <W>|min        sustained power floor (SPL) of the active mode's target
   reapply [--boot]        re-apply all settings
@@ -64,6 +88,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if a[0] == "status":
             print(json.dumps(call("status"), indent=2, ensure_ascii=False))
+        elif a[0] in ("rog-key", "fan-key"):
+            choices = ("open", "next", "none") if a[0] == "rog-key" else ("next", "none")
+            if len(a) != 2 or a[1] not in choices:
+                print(USAGE, file=sys.stderr)
+                return 2
+            call("set_" + a[0].replace("-", "_"), value="next_mode" if a[1] == "next" else a[1])
+        elif a[0] == "fan-led" and len(a) == 2 and a[1] in FAN_LED_VALUES:
+            call("set_fan_led", value=a[1])
         elif a[0] == "mode" and len(a) > 1:
             if a[1] in ("next", "prev"):
                 r = call("cycle_mode", back=a[1] == "prev")
@@ -90,6 +122,28 @@ def main(argv: list[str] | None = None) -> int:
             call("set_charge_limit", value=int(a[1]))
         elif a[0] == "kbd" and len(a) > 1:
             call("set_kbd", brightness=int(a[1]))
+        elif a[0] == "aura" and a[1:] == ["keys"]:
+            call("set_aura", mode="keys")
+        elif a[0] == "aura-key":
+            key_ids = LAYOUTS["strix17"]["leds"]
+            if a[1:] == ["list"]:
+                print("\n".join(key_ids))
+                return 0
+            requested = [key.lower() for key in a[1::2]]
+            if any(key not in key_ids for key in requested):
+                print("Valid key ids:\n" + "\n".join(key_ids), file=sys.stderr)
+                return 2
+            colors = {}
+            valid = len(a) >= 3 and len(a) % 2 == 1
+            for key, value in zip(requested, a[2::2]):
+                if not (value == "off" or re.fullmatch(r"#[0-9a-fA-F]{6}", value)):
+                    valid = False
+                    break
+                colors[key] = [0, 0, 0] if value == "off" else [int(value[i:i + 2], 16) for i in (1, 3, 5)]
+            if not valid:
+                print(USAGE, file=sys.stderr)
+                return 2
+            call("set_aura", mode="keys", keys=colors)
         elif a[0] == "cputemp" and len(a) > 1:
             mode = call("status")["mode"]
             temp = None if a[1] == "default" else int(a[1])

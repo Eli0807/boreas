@@ -5,6 +5,14 @@ Newest version first.
 
 ## Unreleased
 
+- **Separate power limits on battery.** Each mode can use different power limits on AC and battery. Unplugging the charger applies the battery limits; plugging it back in restores the AC limits. By default both use the same values.
+- **Per-key keyboard colors.** Select keys in the keyboard editor, choose their colors and Apply, or use `boreasctl aura-key`. Only the Strix 17 (G713 / G733P) layout is supported for now. Colors are restored after sleep.
+- **Keyboard profiles.** Save the lighting (effect, colors, per-key colors, brightness) under a name and switch between profiles in the Keyboard card. **+** makes a new profile, the pencil opens its window. **Default** is the lighting used when no profile is chosen, and it can be edited too.
+- **Game profiles.** Bind a game to a keyboard profile, by picking its executable or a running program. The profile is applied while the game runs and the previous lighting returns when it closes.
+- **Fan key color.** In supported static, per-key and sensor-driven lighting, the Fan key is blue in Silent, white in Balanced and red in Turbo. Turn it off in the Keyboard card or with `boreasctl fan-led off`.
+- **The ROG key and the fan key.** The ROG key opens the running Boreas tray window, or switches to the next mode if you choose. The fan key switches modes when the kernel does not do it itself. Both actions can be changed or turned off in the Keyboard card or with boreasctl. The key reports and fan behavior were measured on a ROG Strix G713PV
+- **Speed is greyed out for effects that do not move** (Static, Per-key colors, zones and the sensor-driven colors).
+- **A hint to install cardwire.** Where the firmware offers Eco and cardwire is not installed, the GPU mode card links to the install steps (Wayland only).
 - **The installer names the right packages on Fedora.** When something is missing, it shows the `dnf` command there instead of the `pacman` one
 
 ## 0.1.14

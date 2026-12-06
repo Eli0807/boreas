@@ -45,13 +45,16 @@ Full requirements, languages and fonts are in [docs/install.md](docs/install.md)
 ## Features
 
 - Silent, Balanced and Turbo modes, plus your own custom modes.
-- Each mode keeps its own fan curves, power limits, CPU Boost, power profile and temperature target.
+- Each mode keeps its own fan curves, power limits, CPU Boost, power profile and temperature target. Power limits can be set separately for battery.
 - Custom fan curves for the CPU, GPU and mid fan.
 - CPU power limits, NVIDIA Dynamic Boost and the GPU temperature target.
 - A CPU temperature target of 75-95 °C for each mode, on supported laptops. On supported AMD Ryzen the CPU holds it itself (SMU).
 - Automatic mode change on battery or AC.
+- ROG key to open Boreas or change modes; fan key to change modes when the kernel does not.
 - GPU modes: Eco, Standard, Optimized and Ultimate. Smart with cardwire.
 - Aura keyboard effects and brightness. One keyboard color on TUF models without Aura.
+- Static per-key colors, for the Strix 17 (G713 / G733P) layout for now.
+- Keyboard profiles: saved lighting you switch between, and a profile per game that applies while the game runs.
 - A keyboard color that follows the CPU temperature, the GPU mode or the battery.
 - Battery charge limit.
 - Refresh rate and panel overdrive. Refresh rate control needs KDE.
@@ -76,9 +79,11 @@ Have another model? Run Boreas and send a [hardware report](https://github.com/Y
 boreas                   # open the tray app
 boreasctl status
 boreasctl mode turbo     # silent, balanced, turbo, next, prev or a custom mode id
+boreasctl rog-key next   # make the ROG key switch to the next mode
 boreasctl gpu eco        # eco, standard, optimized, ultimate or smart (cardwire only)
 boreasctl charge 80      # charge limit in percent
 boreasctl kbd 2          # keyboard brightness, 0-3
+boreasctl aura-key esc '#ff0000' w '#ffffff'
 boreasctl cputemp 85     # target for the active mode, "default" turns it off
 boreasctl cpufloor 45    # the target never lowers SPL below 45 W
 ```

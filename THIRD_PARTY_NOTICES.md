@@ -55,6 +55,53 @@ single-zone, a four-zone and a per-key keyboard apart. Boreas's Python code is i
 own; the colors and thresholds of the heatmap, battery and GPU mode effects differ
 from G-Helper's.
 
+Strix 17 layout and direct-color values were read from G-Helper commit
+`f4b1435fecdee4b6bf4e9c0efa1d25944a8237b6`:
+`app/Peripherals/Keyboard/AuraKeyboardLayouts.cs` (`Strix17Rows`, the `Strix17`
+entry in `Data`) and `app/USB/Aura.cs` (`ApplyDirect`). These are hardware values;
+Boreas's editor, packet construction and transport are its own code.
+
+The layout has 120 LED numbers in row order. Default key width and height are 1,
+gap-before and top offset are 0, in key units. The first row is height 0.5;
+the function and lightbar rows are height 0.5 with top offset 0.25.
+In the table, ×N repeats the key N times; each repeated segment has the stated width.
+LED numbers pair one-for-one with that expanded key order.
+
+| Row | Key order (width or gap exceptions below) | LED numbers, left to right |
+|---|---|---|
+| Media | Vol-, Vol+, Mic, Fan, ROG | 2, 3, 4, 5, 6 |
+| Function | Esc, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, Del, Pause, PrtSc, Home | 21, 23, 24, 25, 26, 28, 29, 30, 31, 33, 34, 35, 36, 38, 39, 40, 41 |
+| Number | grave, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, -, =, Bksp ×3, Num, Num /, Num *, Num - | 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 59, 60, 61, 62 |
+| Q | Tab, Q, W, E, R, T, Y, U, I, O, P, [, ], backslash, Num 7, Num 8, Num 9, Num + | 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 80, 81, 82, 83 |
+| A | Caps, A, S, D, F, G, H, J, K, L, ;, apostrophe, Enter ×3, Num 4, Num 5, Num 6 | 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 97, 98, 99, 101, 102, 103 |
+| Z | Shift, Z, X, C, V, B, N, M, comma, period, /, Right Shift ×4, Num 1, Num 2, Num 3, Num Enter | 105, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 122, 123, 124, 125 |
+| Bottom | Ctrl, Fn, Win, Alt, Space ×5, Right Alt, Right Ctrl, ←, ↑, ↓, →, Num 0, Num . | 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 137, 159, 139, 160, 161, 144, 145 |
+| Lightbar | Lightbar ×6 | 174, 173, 172, 171, 170, 169 |
+
+Width exceptions: Bksp 0.6111111, Tab 1.5, backslash 1.3333333, Caps 1.75,
+Enter 0.6944444, Shift 2.25, Right Shift 0.6458333, Ctrl 1.3333333,
+Space 1.0333333, Right Ctrl 1.1666667, Num 0 2, Lightbar 3.2083333.
+Gap-before exceptions: Vol- 2; F1 1; F5, F9, Del, Num, Num 7, Num 4,
+Num 1 and Num 0 0.4166667; ← 0.1666667; ↓ -1.
+Num + and Num Enter have height 2. Arrows have height 0.5; ←, ↓ and → have
+top offset 0.5, while ↑ has top offset 0. Boreas merges repeated labels into
+104 editor keys, each driving all its listed LEDs. The supported DMI product-name
+substrings are G713 and G733P; the keyboard must also report the per-key kind.
+
+Direct-color packet values (zero-based bytes, all hex except LED indices and counts):
+178 RGB slots, indices 0-177. Init is `5D BC 00`, when entering direct mode or
+restoring it after boot/resume, followed by a 50 ms wait. Further color updates
+in direct mode omit init and its wait. Eleven key packets cover LEDs 0-166: bytes 0-5 are
+`5D BC 00 01 01 01`, byte 6 is the first LED (0, 16, …, 160), byte 7 is
+the count (16, or 7 for the last key packet), byte 8 is 00, RGB triplets start
+at byte 9. The final packet covers LEDs 167-177 (logo, lightbar, lid): bytes
+0-8 are `5D BC 00 01 04 00 00 00 00`, followed by 11 RGB triplets (33 bytes).
+Wait 1 ms between data packets. Unused slots are black. Boreas sends output
+reports through hidraw, padded with zeros to 64 bytes; G-Helper uses feature
+reports for the same bytes. There is no set/apply packet after direct colors.
+The existing `B3`, `B5`, `B4` effect packets leave direct mode. Resume must resend
+the direct colors because firmware resets Aura after sleep.
+
 ## asusctl (keyboard protocol reference)
 
 Source: https://github.com/OpenGamingCollective/asusctl
@@ -67,6 +114,16 @@ numbers, speed values and zone numbers in `boreas/aura.py` match asusctl's
 `rog-aura/src/builtin_modes.rs`, and the set/apply packets its `rog-aura/src/usb.rs`;
 the meaning of byte 9 (random color) is taken from G-Helper (above). Boreas's code
 for this is its own.
+
+The direct-color init (`5D BC 00`) and the first header bytes agree with
+`rog-aura/src/keyboard/advanced.rs` at GitLab `asus-linux/asusctl` commit
+`321b1114a0ac3782d67aa39201682effb749f4d9` (321b111). The last key packet's
+count differs: asusctl uses 8, while Boreas uses G-Helper's 7. The final `0x04`
+packet for LEDs 167-177 also comes from G-Helper. Initializing only when entering
+direct mode agrees with `asusd/src/aura_laptop/mod.rs`. asusctl's own key table
+is not used: Boreas's Strix 17 key order, sizes and LED indices are the G-Helper
+values recorded above. The existing reference commit above covers the built-in
+effect protocol; this GitLab commit is the direct-color comparison.
 
 Which effects are offered for each kind of keyboard (`modes_for`) is what
 asusctl's `rog-aura/data/aura_support.ron` lists for most models of that kind:

@@ -176,7 +176,8 @@ class SocketLimitTests(unittest.TestCase):
 
 def gui_requests():
     """Exercise the GUI builders with all fans, power fields, CPU options and colors."""
-    from boreas.gui import app as A, fans as F
+    from PySide6.QtGui import QColor
+    from boreas.gui import fans as F, lighting as L, profile as P
     requests = []
 
     def capture(cmd, **kw):
@@ -198,13 +199,22 @@ def gui_requests():
                  for fan in fans.FANS}, curve_ready=set(fans.FANS))
     with patch.object(F, "run_async", side_effect=lambda fn, cb: fn()):
         F.FansWindow._apply(page)
-    color = Mock(**{"red.return_value": 255, "green.return_value": 255, "blue.return_value": 255})
-    window = SimpleNamespace(_show_color2=Mock(), action=capture, status={}, color=color, color2=color,
-                             zone_colors=[color] * A.AURA_ZONE_COUNT,
+    def capture_lighting(cmd, hold=None, completed=None, **kw):
+        return capture(cmd, **kw)
+
+    color = QColor(255, 255, 255)
+    window = SimpleNamespace(_show_color2=Mock(), _fit_content=Mock(),
+                             main=SimpleNamespace(action=capture_lighting), status={}, color=color, color2=color,
+                             profile_id=str(config.MAX_KBD_PROFILES),
+                             zone_colors=[color] * L.AURA_ZONE_COUNT,
                              aura_speed=Mock(**{"currentData.return_value": "normal"}))
-    for mode in A.AURA_LABELS:
+    window._shown_aura = lambda mode: P.ProfileEditor._shown_aura(window, mode)
+    for mode in L.AURA_LABELS:
         window.aura_mode = Mock(**{"currentData.return_value": mode})
-        A.MainWindow.set_aura(window)
+        P.ProfileEditor.set_aura(window)
+    from boreas.keylayout import LAYOUTS
+    P.ProfileEditor.apply_key_colors(window, {key: [255, 255, 255] for key in LAYOUTS["strix17"]["leds"]}, None)
+    P.ProfileEditor._write_brightness(window, 3, window.profile_id)
     return requests
 
 
@@ -217,6 +227,8 @@ class RequestSizeTests(unittest.TestCase):
         self.assertEqual(set(update["data"]["nv"]), set(hw.NV_ATTRS))
         for fan in fans.FANS:
             self.assertEqual(len(update["data"][f"fan_{fan}"]), 16)
+        for request in requests[1:]:
+            self.assertEqual(request["profile"], str(config.MAX_KBD_PROFILES))
         # A conservative combined envelope includes aura even though the GUI sends it separately.
         lighting = {"mode": max(aura.ALL_MODES, key=len), "color": [255] * 3,
                     "color2": [255] * 3, "speed": "normal", "zones": [[255] * 3] * aura.ZONE_COUNT}
@@ -319,6 +331,142 @@ class ProcessNameTests(unittest.TestCase):
         # without markup the list stays plain text: "&" and quotes show as written, no entities
         self.assertEqual(gpu_users_summary(["Baldur's Gate(7)", "a&b(8)"])[1],
                          "Baldur's Gate(7), a&b(8)")
+
+
+class KeyboardCommandSecurityTests(unittest.TestCase):
+    """Run real JSON dispatch without requiring permission to bind a Unix socket."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = config.Config(os.path.join(tmp.name, "config.json"))
+        cfg.fresh = False
+        self.service = daemon.Daemon(cfg)
+
+    def exchange(self, requests):
+        wire = b"".join((json.dumps(req) + "\n").encode() for req in requests)
+        sock = ScriptedSocket([(0, wire)])
+        with patch.object(daemon, "log"):
+            daemon.Handler(sock, None, SimpleNamespace(daemon_obj=self.service))
+        return [json.loads(line) for line in sock.written.splitlines()]
+
+    def test_all_profile_commands_roundtrip_over_json(self):
+        d = self.service
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        with patch.object(d, "apply_aura"), patch.object(hw, "set_kbd_brightness"), \
+                patch.object(daemon.games, "running_candidates", return_value=["game.exe"]):
+            replies = self.exchange([
+                {"cmd": "kbd_profile_save", "name": "Game"},
+                {"cmd": "game_bind", "match": r"C:\Games\GAME.EXE", "profile": "1"},
+                {"cmd": "processes"}, {"cmd": "kbd_profile_apply", "id": "1"},
+                {"cmd": "game_unbind", "match": "GAME.EXE"},
+                {"cmd": "kbd_profile_delete", "id": "1"}])
+        self.assertEqual(replies, [{"ok": True, "id": "1"}, {"ok": True},
+                                   {"ok": True, "processes": ["game.exe"]},
+                                   {"ok": True}, {"ok": True}, {"ok": True}])
+        self.assertEqual(config.Config(d.cfg.path)["kbd_profiles"], {})
+
+    def test_missing_arguments_are_short_english_errors_not_faults(self):
+        requests = [{"cmd": "kbd_profile_save"}, {"cmd": "kbd_profile_save", "name": "Game"},
+                    {"cmd": "kbd_profile_apply"}, {"cmd": "kbd_profile_delete"},
+                    {"cmd": "game_bind"}, {"cmd": "game_bind", "match": "game"},
+                    {"cmd": "game_unbind"}]
+        expected = ["Invalid keyboard profile name", "No keyboard lighting to save", "Unknown keyboard profile",
+                    "Unknown keyboard profile", "Invalid game executable name", "Unknown keyboard profile",
+                    "Invalid game executable name"]
+        with patch.object(daemon, "log") as log:
+            # exchange normally suppresses logs; inspect them here to detect fault tracebacks.
+            sock = ScriptedSocket([(0, b"".join((json.dumps(r) + "\n").encode() for r in requests))])
+            daemon.Handler(sock, None, SimpleNamespace(daemon_obj=self.service))
+        self.assertEqual([json.loads(line) for line in sock.written.splitlines()],
+                         [{"ok": False, "error": error} for error in expected])
+        self.assertEqual(log.call_count, len(requests))
+        self.assertTrue(all("Traceback" not in call.args[0] for call in log.call_args_list))
+
+    def test_wrong_argument_types_are_value_errors_and_do_not_mutate_config(self):
+        d = self.service
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        before = json.dumps(d.cfg.data, sort_keys=True)
+        requests = []
+        for bad in (None, True, 1, [], {}):
+            requests.extend((
+                {"cmd": "kbd_profile_save", "name": bad},
+                {"cmd": "kbd_profile_save", "name": "Game", "id": bad},
+                {"cmd": "kbd_profile_apply", "id": bad},
+                {"cmd": "kbd_profile_delete", "id": bad},
+                {"cmd": "game_bind", "match": bad, "profile": "1"},
+                {"cmd": "game_bind", "match": "game", "profile": bad},
+                {"cmd": "game_unbind", "match": bad}))
+        for request in requests:
+            if request == {"cmd": "kbd_profile_apply", "id": None}:
+                self.assertEqual(d.handle(request), {})
+                self.assertEqual(json.dumps(d.cfg.data, sort_keys=True), before)
+                continue
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                d.handle(request)
+        self.assertEqual(json.dumps(d.cfg.data, sort_keys=True), before)
+
+    def test_profile_redesign_commands_roundtrip_and_reject_duplicate_names_over_json(self):
+        d = self.service
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        d.cfg["kbd_brightness"] = 2
+        with patch.object(d, "apply_aura"), patch.object(hw, "set_kbd_brightness", return_value=0):
+            replies = self.exchange([
+                {"cmd": "kbd_profile_save", "name": "Desk"},
+                {"cmd": "kbd_profile_rename", "id": "1", "name": "  Work  "},
+                {"cmd": "kbd_profile_duplicate", "id": "1", "name": "Work copy"},
+                {"cmd": "kbd_profile_save", "name": "  WORK  "},
+                {"cmd": "kbd_profile_rename", "id": "2", "name": "work"},
+                {"cmd": "kbd_profile_duplicate", "id": "1", "name": "WORK COPY"},
+                {"cmd": "set_aura", "mode": "breathe", "color": [7, 8, 9], "speed": "fast"},
+                {"cmd": "set_kbd", "brightness": 0},
+                {"cmd": "kbd_profile_apply", "id": None}])
+        collision = {"ok": False, "error": "A keyboard profile with this name already exists"}
+        self.assertEqual(replies, [{"ok": True, "id": "1"}, {"ok": True}, {"ok": True, "id": "2"},
+                                   collision, collision, collision, {"ok": True}, {"ok": True}, {"ok": True}])
+        loaded = config.Config(d.cfg.path)
+        self.assertIsNone(loaded["kbd_profile_active"])
+        self.assertEqual(loaded["kbd_profiles"]["1"]["name"], "Work")
+        self.assertEqual(loaded["kbd_profiles"]["1"]["aura"]["color"], [1, 2, 3])
+        self.assertEqual(loaded["kbd_profiles"]["2"]["aura"]["mode"], "breathe")
+        self.assertEqual(loaded["kbd_profiles"]["2"]["brightness"], 0)
+        # "No profile" is back to the lighting from before the first profile
+        self.assertEqual((loaded["aura"], loaded["kbd_brightness"]), ({"mode": "static", "color": [1, 2, 3]}, 2))
+
+    def test_rename_duplicate_missing_and_wrong_arguments_are_errors_without_mutation(self):
+        d = self.service
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        d.handle({"cmd": "kbd_profile_save", "name": "Desk"})
+        before = json.dumps(d.cfg.data, sort_keys=True)
+        for command in ("kbd_profile_rename", "kbd_profile_duplicate"):
+            requests = [{"cmd": command}, {"cmd": command, "id": "1"}]
+            expected = ["Unknown keyboard profile", "Invalid keyboard profile name"]
+            for bad in (None, True, 1, [], {}, "", "a\nb", "a\0b", "a\u202eb", "x" * 41):
+                requests.append({"cmd": command, "id": "1", "name": bad})
+                expected.append("Invalid keyboard profile name")
+            for bad in (None, True, 1, [], {}, "", "99"):
+                requests.append({"cmd": command, "id": bad, "name": "Valid"})
+                expected.append("Unknown keyboard profile")
+            with self.subTest(command=command):
+                self.assertEqual(self.exchange(requests), [{"ok": False, "error": error} for error in expected])
+                self.assertEqual(json.dumps(d.cfg.data, sort_keys=True), before)
+                self.assertEqual(config.Config(d.cfg.path).data, d.cfg.data)
+
+    def test_large_decimal_ids_load_sort_and_increment_without_int_limit_errors(self):
+        d = self.service
+        huge = "9" * 5000
+        d.cfg["kbd_profiles"] = {huge: {"name": "Huge", "aura": {"mode": "static", "color": [1, 2, 3]},
+                                       "brightness": None}}
+        d.cfg.save()
+        loaded = config.Config(d.cfg.path)
+        self.assertIn(huge, loaded["kbd_profiles"])
+        d.cfg = loaded
+        d.cfg["aura"] = {"mode": "static", "color": [3, 2, 1]}
+        next_id = d.handle({"cmd": "kbd_profile_save", "name": "Next"})["id"]
+        self.assertEqual(next_id, "1" + "0" * 5000)
+        with patch.object(hw, "get_attr", return_value=None), patch.object(hw, "temps", return_value={}), \
+                patch.object(daemon.gpu, "supported", return_value=False), patch.object(d, "gpu_temp", return_value=None):
+            self.assertEqual([p["id"] for p in d.status()["kbd_profiles"]], [huge, next_id])
 
 
 if __name__ == "__main__":
