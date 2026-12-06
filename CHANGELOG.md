@@ -3,7 +3,7 @@
 Boreas shows these notes from the **Release notes** link when a new version is available.
 Newest version first.
 
-## Unreleased
+## 0.1.15
 
 - **Separate power limits on battery.** Each mode can use different power limits on AC and battery. Unplugging the charger applies the battery limits; plugging it back in restores the AC limits. By default both use the same values.
 - **Per-key keyboard colors.** Select keys in the keyboard editor, choose their colors and Apply, or use `boreasctl aura-key`. Only the Strix 17 (G713 / G733P) layout is supported for now. Colors are restored after sleep.
