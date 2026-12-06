@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("BOREAS_SOCKET", tempfile.mktemp(prefix="boreas-nosock-"))  # do not connect to the real service
+# do not connect to the real service: a path in a private folder, where no socket exists
+os.environ.setdefault("BOREAS_SOCKET", os.path.join(tempfile.mkdtemp(prefix="boreas-nosock-"), "sock"))
 os.environ["BOREAS_NO_UPDATE_CHECK"] = "1"  # the tests stay offline
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
