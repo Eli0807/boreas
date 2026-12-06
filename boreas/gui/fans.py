@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QPushButton, QSizePolicy,
@@ -171,6 +173,9 @@ class FansWindow(QWidget):
         self.mode_names: dict = {}
         self.entry = None
         self._loading = False
+        self._power_source_ac = main.status.get("ac", True)
+        self._power_ac = {"ppt": {}, "nv": {}}
+        self._power_battery = None
         self._floor_hold = Hold()  # keeps "(floor)" on the Power card's status line from blinking
         self._floor_key = None     # the mode, target and floor the hold belongs to
 
@@ -289,7 +294,7 @@ class FansWindow(QWidget):
             if not a or a.get("min") is None or a.get("max") is None:
                 continue
             s = ValueSlider(_(label), a["min"], a["max"], a["current"] or a["min"], NV_UNITS.get(name, "W"))
-            s.slider.valueChanged.connect(self._dirty)
+            s.slider.valueChanged.connect(lambda value, name=name: self._power_value_changed(name, value))
             self.sliders[name] = s
             if name in PPT_LABELS:
                 power.append(s)
@@ -301,8 +306,8 @@ class FansWindow(QWidget):
             self.cpu_floor = ValueSlider(_("Sustained power floor"), spl["min"], spl["max"], spl["min"], "W",
                                          min_text=_("Off"), info=_("The controller never lowers the sustained limit (SPL) below this value. Once it is reached, the controller lowers the EPP, then switches boost off, then the power profile, and restores them in reverse order when the CPU cools. At the lowest position no floor is set and the firmware's own minimum applies."))
             self.cpu_floor.slider.valueChanged.connect(self._dirty)
-        power += [s for n, s in self.sliders.items() if n in NV_LABELS and NV_UNITS.get(n) != "°C"]
-        # the temperature targets, both independent of the switch; the CPU target's top value disables feedback
+        power += [s for n, s in self.sliders.items() if n in NV_LABELS]
+        # Shared CPU target and floor; the target's top value disables feedback.
         temps = []
         self.cpu_temp = None
         if ct:
@@ -318,7 +323,28 @@ class FansWindow(QWidget):
             self.cpu_temp.slider.valueChanged.connect(self._sync_power_rows)
             if self.cpu_governor_cb is not None:
                 self.cpu_governor_cb.currentIndexChanged.connect(self._sync_conflict_hint)
-        temps += [s for n, s in self.sliders.items() if NV_UNITS.get(n) == "°C"]
+        # All source-specific sliders, including the GPU target, follow this selector.
+        # The CPU policy, target and floor above stay shared.
+        self.power_source_controls = QWidget()
+        source_layout = QVBoxLayout(self.power_source_controls)
+        source_layout.setContentsMargins(0, 0, 0, 0)
+        self.power_source_seg = Segmented(self._select_power_source, width=0)
+        self.power_source_seg.add(True, _("On AC"))
+        self.power_source_seg.add(False, _("On battery"))
+        self.power_source_seg.set_checked(self._power_source_ac)
+        source_layout.addWidget(self.power_source_seg)
+        hint = QLabel(_("The battery limits are used when the charger is unplugged."))
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        source_layout.addWidget(hint)
+        self.same_as_ac = Switch()
+        self.same_as_ac.setChecked(True)
+        self.same_as_ac.toggled.connect(self._same_as_ac_changed)
+        self.same_as_ac_row = row(_("Same as on AC"), self.same_as_ac, height=56)
+        source_layout.addWidget(self.same_as_ac_row)
+        self.same_as_ac_row.setVisible(not self._power_source_ac)
+        self._sync_power_source_controls()
+        power.insert(0, self.power_source_controls)
         for group in (temps, power):
             if group and pl.count() > 2:  # the card's head and its line come first
                 pl.addWidget(hline())
@@ -384,11 +410,59 @@ class FansWindow(QWidget):
 
     def _sync_power_rows(self, *_args):
         """A slider that is not in effect is greyed out: the limits with the switch off, the floor without a target."""
+        inherited = not self._power_source_ac and self._power_battery is None
         for name, s in self.sliders.items():
-            s.setEnabled(self.power_apply.isChecked() or NV_UNITS.get(name) == "°C")
+            s.setEnabled(not inherited and (self.power_apply.isChecked() or NV_UNITS.get(name) == "°C"))
         if self.cpu_floor is not None:  # the floor belongs to the temperature target: idle without one
             t = self.cpu_temp.slider
             self.cpu_floor.setEnabled(t.value() < t.maximum())
+
+    def _sync_power_source_controls(self):
+        battery = self.main.status.get("battery") or {}
+        has_battery = battery.get("limit") is not None or battery.get("capacity") is not None
+        visible = has_battery and bool(self.sliders)
+        self.power_source_controls.setVisible(visible)
+        if not visible and not self._power_source_ac:
+            self._select_power_source(True)
+
+    def _power_value_changed(self, name, value):
+        if self._loading:
+            return
+        values = self._power_ac if self._power_source_ac else self._power_battery
+        if values is not None:
+            key = "ppt" if name in PPT_LABELS else "nv"
+            values.setdefault(key, {})[name] = value
+            self._dirty()
+
+    def _show_power_values(self):
+        loading = self._loading
+        self._loading = True
+        try:
+            self.same_as_ac.setChecked(self._power_battery is None)
+            self.same_as_ac_row.setVisible(not self._power_source_ac)
+            for name, s in self.sliders.items():
+                key = "ppt" if name in PPT_LABELS else "nv"
+                value = None
+                if not self._power_source_ac and self._power_battery is not None:
+                    value = self._power_battery.get(key, {}).get(name)
+                if value is None:
+                    value = self._power_ac[key].get(name)
+                s.slider.setValue(value if value is not None else self._fallback(name))
+            self._sync_power_rows()
+        finally:
+            self._loading = loading
+
+    def _select_power_source(self, ac):
+        self._power_source_ac = ac
+        self.power_source_seg.set_checked(ac)
+        self._show_power_values()
+
+    def _same_as_ac_changed(self, same):
+        if self._loading:
+            return
+        self._power_battery = None if same else copy.deepcopy(self._power_ac)
+        self._show_power_values()
+        self._dirty()
 
     def _sync_conflict_hint(self, *_args):
         """The target's info icon also explains the Performance power profile's effect while both are selected."""
@@ -400,6 +474,7 @@ class FansWindow(QWidget):
 
     def render_cpu_temp(self, ct: dict | None, active_mode) -> None:
         """The Power card's info line: what the target is doing right now in the active mode."""
+        self._sync_power_source_controls()
         if not ct or ct.get("target") is None or self.mode_id != active_mode:
             self._floor_hold.clear()
             self.power_info.setText("")
@@ -507,11 +582,14 @@ class FansWindow(QWidget):
             self.entry = r["mode"]
             self.fans_apply.setChecked(self.entry["fans_apply"])
             self.power_apply.setChecked(self.entry["power_apply"])
-            stored = {**(self.entry.get("ppt") or {}), **(self.entry.get("nv") or {})}
-            for name, s in self.sliders.items():
-                v = stored.get(name)
+            self._power_ac = {key: dict(self.entry.get(key) or {}) for key in ("ppt", "nv")}
+            self._power_battery = copy.deepcopy(self.entry.get("battery"))
+            for name in self.sliders:
+                key = "ppt" if name in PPT_LABELS else "nv"
+                v = self._power_ac[key].get(name)
                 # without a saved value, do not keep the previous mode's value (back to the default)
-                s.slider.setValue(int(v if v is not None else self._fallback(name)))
+                self._power_ac[key][name] = int(v if v is not None else self._fallback(name))
+            self._show_power_values()
             if self.cpu_governor_cb is not None:
                 idx = self.cpu_governor_cb.findData(self.entry.get("cpu_governor") or "default")
                 self.cpu_governor_cb.setCurrentIndex(idx if idx >= 0 else 0)
@@ -538,6 +616,12 @@ class FansWindow(QWidget):
 
     def _fallback(self, name: str) -> int:
         a = self.main.status.get("attrs", {}).get(name) or {}
+        # Missing AC values must not capture a currently applied battery limit.
+        if not self.main.status.get("ac", True):
+            for k in ("default", "min"):
+                if a.get(k) is not None:
+                    return a[k]
+            return 0
         if self.mode_id == self.main.status.get("mode") and a.get("current") is not None:
             return a["current"]
         for k in ("default", "current", "min"):
@@ -568,10 +652,13 @@ class FansWindow(QWidget):
             self._load_default(fan)
         self.fans_apply.setChecked(False)
         self.power_apply.setChecked(False)
-        for name, s in self.sliders.items():
-            a = self.main.status.get("attrs", {}).get(name) or {}
-            if a.get("default") is not None:
-                s.slider.setValue(a["default"])
+        self._power_battery = None
+        for key in ("ppt", "nv"):
+            for name in self._power_ac[key]:
+                a = self.main.status.get("attrs", {}).get(name) or {}
+                if a.get("default") is not None:
+                    self._power_ac[key][name] = a["default"]
+        self._show_power_values()
         if self.cpu_governor_cb is not None:
             self.cpu_governor_cb.setCurrentIndex(0)
         if self.cpu_boost_cb is not None:
@@ -580,7 +667,7 @@ class FansWindow(QWidget):
             self.cpu_temp.slider.setValue(self.cpu_temp.slider.maximum())
         if self.cpu_floor:
             self.cpu_floor.slider.setValue(self.cpu_floor.slider.minimum())
-        self._set_status("Not saved")
+        self._dirty()
 
     def _add_mode(self):
         def done(r):
@@ -614,11 +701,16 @@ class FansWindow(QWidget):
             # this mode's values again; the reply fills the page or shows why it cannot.
             self._select_mode(self.mode_id)
             return
+        power = getattr(self, "_power_ac", None)
+        if power is None:
+            power = {key: {n: s.slider.value() for n, s in self.sliders.items() if n in labels}
+                     for key, labels in (("ppt", PPT_LABELS), ("nv", NV_LABELS))}
         data = {
             "fans_apply": self.fans_apply.isChecked(),
             "power_apply": self.power_apply.isChecked(),
-            "ppt": {n: s.slider.value() for n, s in self.sliders.items() if n in PPT_LABELS},
-            "nv": {n: s.slider.value() for n, s in self.sliders.items() if n in NV_LABELS},
+            "ppt": dict(power["ppt"]),
+            "nv": dict(power["nv"]),
+            "battery": copy.deepcopy(getattr(self, "_power_battery", None)),
         }
         if self.cpu_boost_cb is not None:
             data["cpu_boost"] = self.cpu_boost_cb.currentData() or "default"

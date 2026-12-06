@@ -7,9 +7,11 @@ change (including Fn+F5 and the KDE power profile) and when the charger is plugg
 
 from __future__ import annotations
 
+import copy
 import errno
 import grp
 import json
+import math
 import os
 import socketserver
 import signal
@@ -19,8 +21,9 @@ import threading
 import time
 import traceback
 
-from . import aura, fans, gpu, gpu_cardwire, hw, thermal
-from .config import BUILTIN, Config, check_mode_fields, sanitize_aura
+from . import aura, fans, games, gpu, gpu_cardwire, hw, keylayout, keys, thermal
+from .config import (BUILTIN, FAN_LED_VALUES, KEY_ACTIONS, MAX_GAME_PROFILES, MAX_KBD_PROFILES, Config,
+                     check_mode_fields, effective_power, normalize_game_match, sanitize_aura, valid_profile_name)
 
 SOCKET = os.environ.get("BOREAS_SOCKET", "/run/boreas.sock")
 SOCKET_GROUP = "wheel"
@@ -28,8 +31,10 @@ MAX_REQUEST = 64 * 1024  # bytes per request line; a fully populated mode update
 MAX_CLIENTS = 16
 REQUEST_TIMEOUT = 10  # seconds to finish a request once its first byte arrives
 POLL_SECONDS = 1.0
+GAME_POLL_SECONDS = 2.0
 # seconds a connection may sit without sending a request
 IDLE_TIMEOUT = 30
+KEY_WAIT_MAX = 25.0
 # the watcher missed this many seconds of temperature control: another thread steps in
 THERMAL_STALL = 3 * POLL_SECONDS
 ECO_RETRY_TICKS = 15
@@ -85,6 +90,12 @@ class Daemon:
         self.cpu_lock = threading.RLock()
         self.watch_tick_at = time.monotonic()  # the watcher's last pass, not the controller's
         self.stopping = False
+        self.key_condition = threading.Condition()
+        self.open_counter = 0
+        self.key_last_press = {}
+        self.fan_presses = []
+        self.key_listener = keys.Listener(self.key_pressed, self.poll_keys, log,
+                                         self.next_key_deadline)
         self.last_profile = hw.get_profile()
         self.last_ac = hw.ac_online()
         # the mode for the power source could not be written at the last plug or unplug
@@ -97,8 +108,12 @@ class Daemon:
         self.gpu_temp_cache: tuple[float, int | None] = (0.0, None)
         self.ticks = 0
         self.aura_shown: tuple[int, int, int] | None = None  # the color a follow mode last wrote
+        self.aura_fan_shown: tuple[int, int, int] | None = None
         self.aura_follow_error = ""
         self.aura_probed: str | None = None  # None = not asked yet, "" = asked, no answer
+        self.aura_direct = False  # direct colors applied since the last boot/resume or effect
+        self.game_active: dict | None = None  # temporary lighting; never persisted
+        self.game_override: tuple[dict | None, int | None] | None = None
         self.cpu = thermal.Controller()
         bridge_warning = self.cpu.opt_in_warning()
         if bridge_warning:
@@ -181,6 +196,7 @@ class Daemon:
             # the profile is written every time; even the same value makes the firmware
             # rerun the throttle policy and reset the custom power limits
             if write_profile:
+                previous_profile = hw.get_profile()
                 try:
                     hw.set_profile(profile)
                 except OSError:
@@ -189,6 +205,11 @@ class Daemon:
                     if running_target is not None and self.cfg.has_mode(self.cfg["mode"]):
                         self.apply_cpu_temp(running_target, self.cfg.mode(self.cfg["mode"]))
                     raise
+                # Every Boreas write becomes the baseline for waiting fan presses. Preserve
+                # external changes, including one seen just before our write overwrote it.
+                current_profile = hw.get_profile()
+                self.fan_presses = [(at, current_profile, changed or previous_profile != before)
+                                    for at, before, changed in self.fan_presses]
                 time.sleep(0.1)
             self.last_profile = hw.get_profile()
             self.cfg["mode"] = mode_id
@@ -225,8 +246,23 @@ class Daemon:
                         self.cpu.fail(str(e))
                         thermal_ready = False
 
-            wanted = {n: v for n, v in {**(m.get("ppt") or {}), **(m.get("nv") or {})}.items()
+            ppt, nv = effective_power(m, self.last_ac)
+            values = {**ppt, **nv}
+            wanted = {n: v for n, v in values.items()
                       if v is not None and (m["power_apply"] or n in ALWAYS_ATTRS)}
+            battery = m.get("battery") or {}
+            battery_values = {**battery.get("ppt", {}), **battery.get("nv", {})}
+            if self.last_ac:
+                # A profile write may leave battery-only limits in place: restore their defaults.
+                for name, value in battery_values.items():
+                    if value is None or values.get(name) is not None or not (m["power_apply"] or name in ALWAYS_ATTRS):
+                        continue
+                    attr = hw.get_attr(name)
+                    if attr is None or attr.default is None:
+                        log(f"{name}: firmware default unknown, skipped AC restore")
+                    else:
+                        wanted[name] = attr.default
+            battery_written = False
             if wanted:
                 time.sleep(0.5)
                 for name, value in wanted.items():
@@ -234,6 +270,8 @@ class Daemon:
                         if not hw.set_attr(name, int(value)):
                             log(f"{name}: firmware offers no adjustable range right now, skipped")
                             continue
+                        if not self.last_ac and battery_values.get(name) is not None:
+                            battery_written = True
                         if name not in ALWAYS_ATTRS:
                             self.custom_power = True
                     except (OSError, ValueError) as e:
@@ -256,6 +294,7 @@ class Daemon:
 
             log(f"mode: {m['name']} ({profile})"
                 f"{' +fan' if m['fans_apply'] else ''}{' +power' if self.custom_power else ''}"
+                f"{' +battery limits' if battery_written else ''}"
                 f"{f' +governor {governor}' if governor != 'default' else ''}"
                 f"{f' +boost {boost_mode}' if boost_mode != 'default' else ''}"
                 f"{f' +cpu target {self.cpu.target}°C' if self.cpu.target is not None else ''}"
@@ -305,7 +344,8 @@ class Daemon:
 
     def apply_cpu_temp(self, temp: int | None, m: dict | None = None) -> bool:
         m = m or {}
-        user_caps = {n: int(v) for n, v in (m.get("ppt") or {}).items()
+        ppt, _nv = effective_power(m, self.last_ac)
+        user_caps = {n: int(v) for n, v in ppt.items()
                      if v is not None and n in thermal.POWER_ATTRS} if m.get("power_apply") else {}
         with self.cpu_lock:
             if self.stopping:
@@ -623,6 +663,8 @@ class Daemon:
     # ---- apply all settings ----------------------------------------------------
 
     def apply_extras(self) -> None:
+        self.aura_direct = False  # boot/resume resets the keyboard's direct mode
+        self.aura_fan_shown = None
         c = self.cfg
         steps = [
             ("charge_limit", lambda v: hw.set_charge_limit(v)),
@@ -631,10 +673,12 @@ class Daemon:
             ("aura", self.apply_aura),
         ]
         for key, fn in steps:
-            if c[key] is None:
+            value = (self.effective_aura() if key == "aura" else
+                     self.effective_brightness() if key == "kbd_brightness" else c[key])
+            if value is None:
                 continue
             try:
-                fn(c[key])
+                fn(value)
             except (OSError, ValueError, KeyError) as e:
                 self.set_notice(f"Could not apply {key}: {e}")
 
@@ -655,7 +699,7 @@ class Daemon:
     # ---- watcher ---------------------------------------------------------------
 
     def aura_kind(self) -> str | None:
-        """What kind of keyboard this is. It is asked once: the question wakes the keyboard up."""
+        """Cache the kind; only an explicit keys apply retries an unanswered probe."""
         if self.aura_probed is None and aura.find_device() is not None:
             self.aura_probed = aura.probe() or ""
             log(f"keyboard: {self.aura_probed or 'kind unknown'}")
@@ -664,37 +708,142 @@ class Daemon:
             log("keyboard: tuf (firmware path)")
         return self.aura_probed or None
 
-    def apply_aura(self, a: dict) -> None:
-        """An effect the keyboard runs by itself is written once; a follow mode is kept up by follow_aura."""
+    def fan_led_color(self, layout: str | None) -> tuple[int, int, int] | None:
+        if self.cfg["fan_led"] == "mode" and aura.has_fan_key(layout):
+            return aura.FAN_KEY_COLORS[self.cfg.mode(self.cfg["mode"])["base"]]
+        return None
+
+    def apply_direct_aura(self, a: dict, layout: str, fan_color: tuple[int, int, int] | None,
+                          *, follow_color: tuple[int, int, int] | None = None) -> None:
+        fill = None
+        if a["mode"] == aura.KEYS:
+            colors = a.get("keys", {})
+        else:
+            color = follow_color if follow_color is not None else a["color"]
+            fill = list(color)               # every slot, also the ones no key of the drawing maps to
+            colors = dict.fromkeys(keylayout.LAYOUTS[layout]["leds"], fill)
+        if fan_color is not None:
+            colors = {**colors, "fan": list(fan_color)}
+        initialize = not self.aura_direct
+        self.aura_direct = False  # a partial write must initialize again on retry
+        aura.apply_keys(colors, layout, initialize=initialize, fill=fill)
+        self.aura_direct = True
+        self.aura_fan_shown = fan_color
+
+    def apply_aura(self, a: dict, *, follow_fallback=None) -> None:
+        """Apply the requested effect now, refreshing any cached colors."""
         self.aura_shown = None
-        if a["mode"] in aura.FOLLOW_MODES:
-            self.follow_aura(a)
-        elif a["mode"] == aura.ZONES:
+        self.aura_fan_shown = None
+        mode = a["mode"]
+        if mode in aura.FOLLOW_MODES:
+            self.follow_aura(a, fallback=follow_fallback)
+            return
+
+        if mode == aura.KEYS and self.aura_probed == "":
+            self.aura_probed = None
+        layout = (aura.layout_for(self.aura_kind())
+                  if mode == aura.KEYS or (mode == "static" and self.cfg["fan_led"] == "mode") else None)
+        if mode == aura.KEYS and layout is None:
+            raise ValueError("per-key colors are not supported on this keyboard")
+        fan_color = self.fan_led_color(layout)
+        if layout is not None and (mode == aura.KEYS or fan_color is not None):
+            self.apply_direct_aura(a, layout, fan_color)
+            return
+
+        self.aura_direct = False
+        if mode == aura.ZONES:
             aura.apply_zones(a["zones"])
         else:
-            aura.apply(a["mode"], tuple(a["color"]), tuple(a["color2"]) if a.get("color2") else None,
+            aura.apply(mode, tuple(a["color"]), tuple(a["color2"]) if a.get("color2") else None,
                        a.get("speed", "normal"))
 
-    def follow_aura(self, a: dict | None = None) -> None:
-        """Heatmap, GPU mode and battery: write the color when it has visibly changed."""
-        a = a or self.cfg["aura"]
-        if not a or a["mode"] not in aura.FOLLOW_MODES:
+    def follow_aura(self, a: dict | None = None, *, fallback=None) -> None:
+        """Refresh changing base colors and the Fan key on the effective lighting."""
+        a = a if a is not None else self.effective_aura()
+        if not a or a["mode"] not in aura.FAN_LED_MODES:
             return
         mode = a["mode"]
+        layout = aura.layout_for(self.aura_kind()) if self.cfg["fan_led"] == "mode" else None
+        fan_color = self.fan_led_color(layout)
+        fan_changed = fan_color != self.aura_fan_shown
+        if mode not in aura.FOLLOW_MODES:
+            if layout is not None and fan_color is not None and fan_changed:
+                self.apply_direct_aura(a, layout, fan_color)
+            return
+
         color = aura.follow_color(
             mode,
             hw.temps().get("cpu") if mode == "heatmap" else None,
             hw.battery_info().get("capacity") if mode == "battery" else None,
-            (gpu.state()["mode"] if gpu.supported() else "standard") if mode == "gpu" else None)
+            (gpu.state()["mode"] if gpu.supported() else "standard") if mode == "gpu" else None) or fallback
+        shown = self.aura_shown
+        if shown is not None and (color is None or max(abs(x - y) for x, y in zip(color, shown)) < AURA_FOLLOW_STEP):
+            if not fan_changed:
+                return
+            color = shown
         if color is None:
             return
-        shown = self.aura_shown
-        if shown is not None and max(abs(x - y) for x, y in zip(color, shown)) < AURA_FOLLOW_STEP:
-            return
-        aura.show(color)
+        if layout is not None and fan_color is not None:
+            self.apply_direct_aura(a, layout, fan_color, follow_color=color)
+        else:
+            self.aura_direct = False
+            aura.show(color)
+            self.aura_fan_shown = None
         self.aura_shown = color
 
+    def effective_aura(self) -> dict | None:
+        if self.game_active and not self.game_active.get("overridden"):
+            return self.cfg["kbd_profiles"][self.game_active["profile"]]["aura"]
+        return self.game_override[0] if self.game_active and self.game_override else self.cfg["aura"]
+
+    def effective_brightness(self) -> int | None:
+        if self.game_active and not self.game_active.get("overridden"):
+            value = self.cfg["kbd_profiles"][self.game_active["profile"]]["brightness"]
+            if value is not None:
+                return value
+        return self.game_override[1] if self.game_active and self.game_override else self.cfg["kbd_brightness"]
+
+    def override_game_lighting(self) -> None:
+        """Explicit lighting edits win until this game exits, including after resume."""
+        if self.game_active:
+            self.game_active["overridden"] = True
+            self.game_override = (copy.deepcopy(self.cfg["aura"]), self.cfg["kbd_brightness"])
+
+    def active_game_binding(self) -> dict | None:
+        """The public binding excludes memory-only override state."""
+        return ({key: self.game_active[key] for key in ("match", "profile")}
+                if self.game_active else None)
+
+    def follow_game(self, found_match: str | None | games.ScanResult) -> None:
+        """Called under self.lock after a procfs scan; the current bindings remain authoritative."""
+        if found_match is games.INCOMPLETE:
+            return
+        binding = next((b for b in self.cfg["game_profiles"] if b["match"] == found_match
+                        and b["profile"] in self.cfg["kbd_profiles"]), None)
+        if binding == self.active_game_binding():
+            return
+        # Record even a failed write, so a disconnected keyboard is not retried every scan.
+        self.game_active = dict(binding) if binding else None
+        self.game_override = None
+        if binding:
+            profile = self.cfg["kbd_profiles"][binding["profile"]]
+            lighting, brightness = profile["aura"], profile["brightness"]
+            log(f"game keyboard profile: {binding['match']} (profile {binding['profile']})")
+        else:
+            lighting, brightness = self.cfg["aura"], self.cfg["kbd_brightness"]
+            log("game keyboard profile: restored persistent lighting")
+        self.apply_game_lighting(lighting, brightness)
+
+    def apply_game_lighting(self, lighting: dict | None, brightness: int | None) -> None:
+        for value, apply in ((lighting, self.apply_aura), (brightness, hw.set_kbd_brightness)):
+            if value is not None:
+                try:
+                    apply(value)
+                except (OSError, ValueError, KeyError) as e:
+                    self.set_notice(f"Could not apply the game keyboard profile: {e}")
+
     def watch(self) -> None:
+        next_game_scan = 0.0
         while True:
             try:
                 self.settle_sleep(POLL_SECONDS)
@@ -702,6 +851,21 @@ class Daemon:
                 log(traceback.format_exc())
             try:
                 self.tick()
+            except Exception:
+                log(traceback.format_exc())
+            try:
+                with self.lock:
+                    bindings = copy.deepcopy(self.cfg["game_profiles"])
+                    if not bindings and self.game_active:
+                        self.follow_game(None)
+                now = time.monotonic()
+                if bindings and now >= next_game_scan:
+                    next_game_scan = now + GAME_POLL_SECONDS
+                    found = games.scan([b["match"] for b in bindings])
+                    with self.lock:
+                        # A socket command may have removed/rebound a game during the scan.
+                        if bindings == self.cfg["game_profiles"]:
+                            self.follow_game(found)
             except Exception:
                 log(traceback.format_exc())
 
@@ -778,6 +942,10 @@ class Daemon:
         in flight must not start the controller again after this."""
         with self.lock, self.cpu_lock:
             self.stopping = True
+            self.key_listener.stop()
+            self.fan_presses.clear()
+            with self.key_condition:
+                self.key_condition.notify_all()
             self.cpu.stop()
             self.log_thermal_events()
             self.report_thermal_error()
@@ -866,8 +1034,16 @@ class Daemon:
             "gpu_target": c["gpu_target"],
             "kbd": {"brightness": kb, "max": kb_max},
             "aura": c["aura"],
+            "kbd_profile_active": c["kbd_profile_active"],
+            # Canonical decimal IDs sort numerically without an integer conversion size limit.
+            "kbd_profiles": [{"id": key, "name": p["name"], "brightness": p["brightness"],
+                              "mode": p["aura"]["mode"]}
+                             for key, p in sorted(c["kbd_profiles"].items(), key=lambda item: (len(item[0]), item[0]))],
+            "game_profiles": copy.deepcopy(c["game_profiles"]),
+            "game_active": self.active_game_binding(),
             "aura_device": aura.available(),
             "aura_modes": aura.modes_for(self.aura_kind()),
+            "aura_layout": aura.layout_for(self.aura_kind()),
             "aura_one_color": self.aura_kind() == aura.TUF,
             "attrs": attrs,
             "custom_power": self.custom_power,
@@ -877,16 +1053,225 @@ class Daemon:
             "cpu_temp": self.cpu_temp_status(),
             "temp_peak": self.temp_peak,
             "notice": self.shown_notice(),
+            "rog_key": c["rog_key"],
+            "fan_key": c["fan_key"],
+            "fan_led": c["fan_led"],
+            "keys_listening": self.key_listener.listening,
         }
 
+    def key_pressed(self, kind: str) -> None:
+        with self.lock:
+            action = self.cfg[kind + "_key"]
+            now = time.monotonic()
+            if (self.stopping or action == "none"
+                    or now - self.key_last_press.get(kind, float("-inf")) < keys.DEBOUNCE_SECONDS):
+                return
+            self.key_last_press[kind] = now
+            if kind == "fan":
+                profile = hw.get_profile()
+                self.fan_presses.append((now + keys.FAN_WAIT_SECONDS, profile,
+                                        profile != self.last_profile))
+            elif action == "open":
+                with self.key_condition:
+                    self.open_counter += 1
+                    self.key_condition.notify_all()
+                log("ROG key: open window")
+            else:
+                self.cycle_key_mode("ROG")
+
+    def cycle_key_mode(self, label: str) -> None:
+        # Called with self.lock, just like a cycle_mode socket request.
+        self.set_mode(self.cfg.next_mode(self.cfg["mode"]))
+        log(f"{label} key: next mode -> {self.cfg.mode(self.cfg['mode'])['name']}")
+
+    def next_key_deadline(self) -> float | None:
+        with self.lock:
+            return self.fan_presses[0][0] if self.fan_presses else None
+
+    def poll_keys(self) -> None:
+        if not self.fan_presses:
+            return
+        with self.lock:
+            profile = hw.get_profile()
+            self.fan_presses = [(at, before, changed or profile != before)
+                                for at, before, changed in self.fan_presses]
+            while self.fan_presses and self.fan_presses[0][0] <= time.monotonic():
+                _, _, changed = self.fan_presses.pop(0)
+                if self.stopping or self.cfg["fan_key"] == "none":
+                    continue
+                if changed:
+                    log("fan key: kernel switched profile")
+                    continue
+                self.cycle_key_mode("fan")
+
+    def wait_key(self, since, timeout) -> dict:
+        if type(since) is not int or since < 0:
+            raise ValueError("since must be a non-negative integer")
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be a non-negative number")
+        with self.key_condition:
+            self.key_condition.wait_for(lambda: self.open_counter > since or self.stopping,
+                                        timeout=min(timeout, KEY_WAIT_MAX))
+            return {"open": self.open_counter}
+
     # ---- commands --------------------------------------------------------------
+
+    def keyboard_profile_name(self, name, exclude: str | None = None) -> str:
+        if not valid_profile_name(name):
+            raise ValueError("Invalid keyboard profile name")
+        name = name.strip()
+        if any(key != exclude and p["name"].strip().casefold() == name.casefold()
+               for key, p in self.cfg["kbd_profiles"].items()):
+            raise ValueError("A keyboard profile with this name already exists")
+        return name
+
+    def next_keyboard_profile_id(self) -> str:
+        profiles = self.cfg["kbd_profiles"]
+        if len(profiles) >= MAX_KBD_PROFILES:
+            raise ValueError("Too many keyboard profiles")
+        largest = max(profiles, key=lambda k: (len(k), k), default="0")
+        # Decimal increment also handles hand-edited IDs above Python's int digit limit.
+        prefix = largest.rstrip("9")
+        key = (prefix[:-1] + str(int(prefix[-1]) + 1)) if prefix else "1"
+        return key + "0" * (len(largest) - len(prefix))
+
+    def remember_base_lighting(self) -> None:
+        """Called before a profile takes over from "No profile": keep what to go back to."""
+        c = self.cfg
+        if c["kbd_profile_active"] is None:
+            c["kbd_base"] = ({"aura": copy.deepcopy(c["aura"]), "brightness": c["kbd_brightness"]}
+                             if c["aura"] is not None else None)
+
+    def leave_keyboard_profile(self) -> None:
+        """ "No profile": back to the lighting from before. Unknown (older settings): leave it as it is."""
+        c = self.cfg
+        base = c["kbd_base"] if c["kbd_profile_active"] is not None else None
+        c["kbd_profile_active"] = None
+        if base:
+            c["aura"] = copy.deepcopy(base["aura"])
+            if base["brightness"] is not None:
+                c["kbd_brightness"] = base["brightness"]
+        c.save()
+        if base and not self.game_active:
+            self.apply_aura(c["aura"])
+            if base["brightness"] is not None:
+                hw.set_kbd_brightness(c["kbd_brightness"])
+
+    def apply_keyboard_profile(self, key: str) -> None:
+        c = self.cfg
+        profile = c["kbd_profiles"][key]
+        self.remember_base_lighting()
+        c["kbd_profile_active"] = key
+        c["aura"] = copy.deepcopy(profile["aura"])
+        if profile["brightness"] is not None:
+            c["kbd_brightness"] = profile["brightness"]
+        c.save()
+        # Selecting persistent lighting does not interrupt a running game's override.
+        if not self.game_active:
+            self.apply_aura(c["aura"])
+            if profile["brightness"] is not None:
+                hw.set_kbd_brightness(c["kbd_brightness"])
 
     def handle(self, req: dict) -> dict:
         cmd = req.get("cmd")
         c = self.cfg
+        if cmd == "wait_key":
+            return self.wait_key(req.get("since", 0), req.get("timeout", KEY_WAIT_MAX))
+        if cmd == "processes":
+            return {"processes": games.running_candidates()}
         with self.lock:
+            if cmd in ("set_kbd", "set_aura") and "profile" in req and req["profile"] != c["kbd_profile_active"]:
+                raise ValueError("The keyboard profile changed")
             if cmd == "status":
                 return self.status()
+            if cmd == "kbd_profile_save":
+                name = req.get("name")
+                if not valid_profile_name(name):
+                    raise ValueError("Invalid keyboard profile name")
+                if "id" in req and not isinstance(req["id"], str):
+                    raise ValueError("Invalid keyboard profile id")
+                # Lighting never set through Boreas: the window sends what its card shows.
+                shown = None
+                if c["aura"] is None:
+                    if "aura" not in req:
+                        raise ValueError("No keyboard lighting to save")
+                    check = {"aura": dict(req["aura"]) if isinstance(req["aura"], dict) else None}
+                    sanitize_aura(check)
+                    if check["aura"] is None:
+                        raise ValueError("invalid keyboard lighting settings")
+                    shown = check["aura"]
+                profiles = c["kbd_profiles"]
+                key = req.get("id")
+                new_key = key not in profiles
+                if new_key:
+                    name = self.keyboard_profile_name(name)
+                    key = self.next_keyboard_profile_id()
+                else:
+                    name = self.keyboard_profile_name(name, exclude=key)
+                if new_key:
+                    self.remember_base_lighting()
+                if shown is not None:
+                    self.apply_aura(shown)          # first: a keyboard that refuses leaves nothing saved
+                    c["aura"] = shown
+                    self.override_game_lighting()
+                if new_key:
+                    c["kbd_profile_active"] = key
+                profiles[key] = {"name": name.strip(), "aura": copy.deepcopy(c["aura"]),
+                                 "brightness": c["kbd_brightness"]}
+                c.save()
+                if (self.game_active and self.game_active["profile"] == key
+                        and not self.game_active.get("overridden")):
+                    self.apply_game_lighting(profiles[key]["aura"], profiles[key]["brightness"])
+                return {"id": key}
+            if cmd == "kbd_profile_apply" and "id" in req and req["id"] is None:
+                self.leave_keyboard_profile()
+                return {}
+            if cmd in ("kbd_profile_apply", "kbd_profile_delete", "kbd_profile_rename", "kbd_profile_duplicate"):
+                key = req.get("id")
+                if not isinstance(key, str) or key not in c["kbd_profiles"]:
+                    raise ValueError("Unknown keyboard profile")
+                if cmd == "kbd_profile_apply":
+                    self.apply_keyboard_profile(key)
+                elif cmd == "kbd_profile_rename":
+                    name = self.keyboard_profile_name(req.get("name"), exclude=key)
+                    c["kbd_profiles"][key]["name"] = name
+                    c.save()
+                elif cmd == "kbd_profile_duplicate":
+                    name = self.keyboard_profile_name(req.get("name"))
+                    new_key = self.next_keyboard_profile_id()
+                    c["kbd_profiles"][new_key] = {**copy.deepcopy(c["kbd_profiles"][key]), "name": name}
+                    self.apply_keyboard_profile(new_key)
+                    return {"id": new_key}
+                else:
+                    del c["kbd_profiles"][key]
+                    c["game_profiles"] = [b for b in c["game_profiles"] if b["profile"] != key]
+                    if c["kbd_profile_active"] == key:
+                        self.leave_keyboard_profile()       # saves
+                    else:
+                        c.save()
+                    if self.game_active and self.game_active["profile"] == key:
+                        self.follow_game(None)
+                return {}
+            if cmd in ("game_bind", "game_unbind"):
+                match = normalize_game_match(req.get("match"))
+                bindings = c["game_profiles"]
+                if cmd == "game_bind":
+                    key = req.get("profile")
+                    if not isinstance(key, str) or key not in c["kbd_profiles"]:
+                        raise ValueError("Unknown keyboard profile")
+                    binding = next((b for b in bindings if b["match"] == match), None)
+                    if binding is not None:
+                        binding["profile"] = key
+                    else:
+                        if len(bindings) >= MAX_GAME_PROFILES:
+                            raise ValueError("Too many game profiles")
+                        bindings.append({"match": match, "profile": key})
+                else:
+                    c["game_profiles"] = [b for b in bindings if b["match"] != match]
+                c.save()
+                if cmd == "game_unbind" and self.game_active and self.game_active["match"] == match:
+                    self.follow_game(None)
+                return {}
             if cmd == "set_mode":
                 if not c.has_mode(int(req["mode"])):
                     raise ValueError(f"No such mode: {req['mode']}")
@@ -895,6 +1280,34 @@ class Daemon:
             if cmd == "cycle_mode":
                 self.set_mode(c.next_mode(c["mode"], bool(req.get("back"))))
                 return {"mode": c["mode"]}
+            if cmd in ("set_rog_key", "set_fan_key"):
+                key = cmd.removeprefix("set_")
+                value = req.get("value")
+                if value not in KEY_ACTIONS[key]:
+                    raise ValueError(f"Invalid value for {key}")
+                c[key] = value
+                if key == "fan_key" and value == "none":
+                    self.fan_presses.clear()
+                c.save()
+                return {}
+            if cmd == "set_fan_led":
+                value = req.get("value")
+                if value not in FAN_LED_VALUES:
+                    raise ValueError("Invalid fan key color setting")
+                previous = c["fan_led"]
+                if value == previous:
+                    c.save()
+                    return {}
+                a = self.effective_aura()
+                c["fan_led"] = value
+                try:
+                    if a and a["mode"] in aura.FAN_LED_MODES and aura.has_fan_key(aura.layout_for(self.aura_kind())):
+                        self.apply_aura(a, follow_fallback=self.aura_shown)
+                except (OSError, ValueError, KeyError):
+                    c["fan_led"] = previous
+                    raise
+                c.save()
+                return {}
             if cmd in ("get_mode", "update_mode") and not c.has_mode(int(req["mode"])):
                 raise ValueError(f"No such mode: {req['mode']}")
             if cmd == "get_mode":
@@ -928,7 +1341,9 @@ class Daemon:
                             changed.add(k)
                         entry[k] = value
                 c.save()
-                if mode_id == c["mode"]:
+                if mode_id == c["mode"] and not (changed == {"battery"} and self.last_ac):
+                    if self.last_ac:
+                        changed.discard("battery")
                     # The UI also sends the unchanged fields. When only temperature, floor, boost or
                     # governor was edited, do not reset the profile and disturb the fan/power settings.
                     if changed - {"cpu_temp", "cpu_temp_floor_w", "cpu_boost", "cpu_governor", "name"}:
@@ -1017,20 +1432,39 @@ class Daemon:
                 return {}
             if cmd == "set_kbd":
                 c["kbd_brightness"] = hw.set_kbd_brightness(int(req["brightness"]))
+                if c["kbd_profile_active"] is not None:
+                    c["kbd_profiles"][c["kbd_profile_active"]]["brightness"] = c["kbd_brightness"]
                 c.save()
+                self.override_game_lighting()
+                if self.game_active:
+                    if c["aura"] is not None:
+                        self.apply_aura(c["aura"])
                 return {}
             if cmd == "set_aura":
-                a = {"mode": req["mode"], "color": list(req["color"]),
-                     "color2": list(req["color2"]) if req.get("color2") else None,
-                     "speed": req.get("speed", "normal"),
-                     "zones": [list(z) for z in req["zones"]] if req.get("zones") else None}
+                previous = c["aura"] or {}
+                fields = {"color": [255, 0, 0], **previous, **req} if req["mode"] == aura.KEYS else req
+                a = {"mode": req["mode"], "color": list(fields["color"]),
+                     "color2": list(fields["color2"]) if fields.get("color2") else None,
+                     "speed": fields.get("speed", "normal"),
+                     "zones": [list(z) for z in fields["zones"]] if fields.get("zones") else None}
+                if "keys" in req:
+                    aura.check_keys(req["keys"], "strix17")
+                if "keys" in req or "keys" in previous or a["mode"] == aura.KEYS:
+                    # Partial updates let the CLI change keys without a status/read/write race.
+                    a["keys"] = {**previous.get("keys", {}), **req.get("keys", {})}
                 check = {"aura": dict(a)}
                 sanitize_aura(check)
                 if check["aura"] is None:
                     raise ValueError("invalid keyboard lighting settings")
                 self.apply_aura(a)
                 c["aura"] = a
+                if c["kbd_profile_active"] is not None:
+                    c["kbd_profiles"][c["kbd_profile_active"]]["aura"] = copy.deepcopy(a)
                 c.save()
+                self.override_game_lighting()
+                if self.game_active:
+                    if c["kbd_brightness"] is not None:
+                        hw.set_kbd_brightness(c["kbd_brightness"])
                 return {}
             if cmd == "set_overdrive":
                 hw.set_attr("panel_overdrive", int(req["value"]))
@@ -1102,8 +1536,11 @@ class Handler(socketserver.StreamRequestHandler):
             except Exception as e:
                 log(traceback.format_exc())
                 resp = {"ok": False, "error": str(e)}
-            self.wfile.write((json.dumps(resp) + "\n").encode())
-            self.wfile.flush()
+            try:
+                self.wfile.write((json.dumps(resp) + "\n").encode())
+                self.wfile.flush()
+            except OSError:  # the window can cancel a wait_key request while quitting
+                return
 
 
 # said to a client over MAX_CLIENTS before the connection is closed, so it does not read as a crash
@@ -1160,6 +1597,7 @@ def main() -> None:
     # give the power limits back and close the GPU client.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     server = None
+    key_thread = None
     try:
         d.reapply(at_boot=True)
 
@@ -1178,10 +1616,14 @@ def main() -> None:
 
         threading.Thread(target=d.watch, daemon=True).start()
         threading.Thread(target=d.thermal_watch, daemon=True).start()
+        key_thread = threading.Thread(target=d.key_listener.run, name="boreas-keys", daemon=True)
+        key_thread.start()
         sd_notify("READY=1")
         server.serve_forever()
     finally:
         d.shutdown()
+        if key_thread is not None:
+            key_thread.join(timeout=2)
         if gpu.gpu_engine._instance is not None:
             gpu.gpu_engine._instance.close()
         if server is not None:

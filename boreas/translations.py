@@ -7,6 +7,166 @@ Yeni dil eklemek: ORDER'a kodu, her satıra çeviriyi, i18n.LANGUAGES'a adı ekl
 ORDER = ("tr", "zh", "hi", "es", "ar", "fr", "pt", "ru", "de", "ja")
 
 _T = {
+    "Add game...": (
+        "Oyun ekle…", "添加游戏…", "गेम जोड़ें…", "Añadir juego…", "إضافة لعبة…",
+        "Ajouter un jeu…", "Adicionar jogo…", "Добавить игру…", "Spiel hinzufügen…", "ゲームを追加…"),
+    "On AC": (
+        "Prizde", "接通电源", "चार्जर पर", "Con cargador", "على الشاحن",
+        "Sur secteur", "Na tomada", "От сети", "Am Netz", "AC電源使用時"),
+    "On battery": (
+        "Pilde", "使用电池", "बैटरी पर", "Con batería", "على البطارية",
+        "Sur batterie", "Na bateria", "От батареи", "Im Akkubetrieb", "バッテリー使用時"),
+    "Same as on AC": (
+        "Prizdekiyle aynı", "与接通电源时相同", "चार्जर पर जैसा ही", "Igual que con cargador", "مثل إعدادات الشاحن",
+        "Comme sur secteur", "Igual à tomada", "Как от сети", "Wie am Netz", "AC電源使用時と同じ"),
+    "The battery limits are used when the charger is unplugged.": (
+        "Şarj kablosu çıkarıldığında pil için ayarlanan limitler kullanılır.",
+        "拔下充电器后将使用电池限制。",
+        "चार्जर हटाने पर बैटरी की सीमाएँ लागू होती हैं।",
+        "Los límites de batería se usan al desconectar el cargador.",
+        "تُستخدم حدود البطارية عند فصل الشاحن.",
+        "Les limites sur batterie sont utilisées quand le chargeur est débranché.",
+        "Os limites de bateria são usados ao desconectar o carregador.",
+        "При отключении зарядного устройства применяются лимиты для батареи.",
+        "Beim Abziehen des Ladegeräts werden die Akkulimits verwendet.",
+        "充電器を外すとバッテリー用の制限が適用されます。"),
+    "Per-key colors": ("Tuş tuş renk", "逐键颜色", "हर कुंजी का रंग", "Colores por tecla", "ألوان كل مفتاح", "Couleurs par touche", "Cores por tecla", "Цвета отдельных клавиш", "Farben pro Taste", "キーごとの色"),
+    "Color…": ("Renk…", "颜色…", "रंग…", "Color…", "اللون…", "Couleur…", "Cor…", "Цвет…", "Farbe…", "色…"),
+    "All keys": ("Tüm tuşları seç", "所有按键", "सभी कुंजियाँ", "Todas las teclas", "كل المفاتيح", "Toutes les touches", "Todas as teclas", "Все клавиши", "Alle Tasten", "すべてのキー"),
+    "Clear selection": ("Seçimi temizle", "清除选择", "चयन हटाएँ", "Borrar selección", "مسح التحديد", "Effacer la sélection", "Limpar seleção", "Снять выделение", "Auswahl aufheben", "選択を解除"),
+    "Turn off": ("Söndür", "熄灭", "बंद करें", "Apagar", "أطفئ", "Éteindre", "Apagar", "Выключить", "Ausschalten", "消灯する"),
+    "ROG key": ("ROG tuşu", "ROG 键", "ROG कुंजी", "Tecla ROG", "مفتاح ROG", "Touche ROG", "Tecla ROG", "Клавиша ROG", "ROG-Taste", "ROG キー"),
+    "Fan key": ("Fan tuşu", "风扇键", "पंखे की कुंजी", "Tecla del ventilador", "مفتاح المروحة", "Touche du ventilateur", "Tecla da ventoinha", "Клавиша вентилятора", "Lüftertaste", "ファン キー"),
+    "Fan key color": (
+        "Fan rengi", "风扇键颜色", "पंखे की कुंजी का रंग", "Color de la tecla del ventilador",
+        "لون مفتاح المروحة", "Couleur de la touche du ventilateur", "Cor da tecla da ventoinha",
+        "Цвет клавиши вентилятора", "Farbe der Lüftertaste", "ファンキーの色"),
+    "More": ("Daha fazla", "更多", "और", "Más", "المزيد", "Plus", "Mais", "Ещё", "Mehr", "その他"),
+    "Follows mode": (
+        "Moda göre", "随性能模式变化", "मोड के अनुसार", "Según el modo", "حسب الوضع",
+        "Selon le mode", "Conforme o modo", "По режиму", "Je nach Modus", "モードに連動"),
+    "Invalid fan key color setting": (
+        "Geçersiz fan tuşu rengi ayarı", "风扇键颜色设置无效", "पंखे की कुंजी के रंग की सेटिंग अमान्य है",
+        "Ajuste de color de la tecla del ventilador no válido", "إعداد لون مفتاح المروحة غير صالح",
+        "Réglage de couleur de la touche du ventilateur non valide", "Definição inválida da cor da tecla da ventoinha",
+        "Недопустимая настройка цвета клавиши вентилятора", "Ungültige Farbeinstellung für die Lüftertaste",
+        "ファンキーの色設定が無効です"),
+    "Open Boreas": ("Boreas'ı aç", "打开 Boreas", "Boreas खोलें", "Abrir Boreas", "فتح Boreas", "Ouvrir Boreas", "Abrir Boreas", "Открыть Boreas", "Boreas öffnen", "Boreas を開く"),
+    "Next mode": ("Sonraki mod", "下一个模式", "अगला मोड", "Modo siguiente", "الوضع التالي", "Mode suivant", "Próximo modo", "Следующий режим", "Nächster Modus", "次のモード"),
+    "Nothing": ("Hiçbir şey yapma", "不执行操作", "कुछ न करें", "No hacer nada", "لا شيء", "Ne rien faire", "Não fazer nada", "Ничего не делать", "Keine Aktion", "何もしない"),
+    # Keyboard lighting profiles and game bindings. Keep the specific error before
+    # "Could not apply {key}: {error}" so tr_msg translates the whole sentence.
+    "Profile": ("Profil", "配置方案", "प्रोफ़ाइल", "Perfil", "ملف الإعدادات", "Profil", "Perfil", "Профиль", "Profil", "プロファイル"),
+    "Profile: {name}": (
+        "Profil: {name}", "配置方案：{name}", "प्रोफ़ाइल: {name}", "Perfil: {name}", "ملف الإعدادات: {name}",
+        "Profil : {name}", "Perfil: {name}", "Профиль: {name}", "Profil: {name}", "プロファイル：{name}"),
+    "New profile": (
+        "Yeni profil", "新建配置", "नई प्रोफ़ाइल", "Nuevo perfil", "ملف إعدادات جديد",
+        "Nouveau profil", "Novo perfil", "Новый профиль", "Neues Profil", "新規プロファイル"),
+    "Edit profile": (
+        "Profili düzenle", "编辑配置方案", "प्रोफ़ाइल संपादित करें", "Editar perfil", "تعديل ملف الإعدادات",
+        "Modifier le profil", "Editar perfil", "Изменить профиль", "Profil bearbeiten", "プロファイルを編集"),
+    "Edit...": ("Düzenle…", "编辑…", "संपादित करें…", "Editar…", "تعديل…",
+                "Modifier…", "Editar…", "Изменить…", "Bearbeiten…", "編集…"),
+    "Edit key colors…": (
+        "Tuş renklerini düzenle…", "编辑按键颜色…", "कुंजियों के रंग संपादित करें…", "Editar colores de las teclas…",
+        "تعديل ألوان المفاتيح…", "Modifier les couleurs des touches…", "Editar cores das teclas…",
+        "Изменить цвета клавиш…", "Tastenfarben bearbeiten…", "キーの色を編集…"),
+    "Profile name:": (
+        "Profil adı:", "配置名称：", "प्रोफ़ाइल का नाम:", "Nombre del perfil:", "اسم ملف الإعدادات:",
+        "Nom du profil :", "Nome do perfil:", "Название профиля:", "Profilname:", "プロファイル名:"),
+    "Duplicate": (
+        "Çoğalt", "创建副本", "प्रतिलिपि बनाएँ", "Duplicar", "إنشاء نسخة",
+        "Dupliquer", "Duplicar", "Дублировать", "Duplizieren", "複製"),
+    "{name} copy": (
+        "{name} kopya", "{name} 副本", "{name} की प्रतिलिपि", "Copia de {name}", "نسخة من {name}",
+        "Copie de {name}", "Cópia de {name}", "Копия {name}", "{name} Kopie", "{name} のコピー"),
+    "Games": (
+        "Oyunlar", "游戏", "गेम", "Juegos", "الألعاب", "Jeux", "Jogos", "Игры", "Spiele", "ゲーム"),
+    "now: {game}": (
+        "şu an: {game}", "当前：{game}", "अभी: {game}", "ahora: {game}", "الآن: {game}",
+        "en cours : {game}", "agora: {game}", "сейчас: {game}", "jetzt: {game}", "現在: {game}"),
+    "A keyboard profile with this name already exists": (
+        "Bu adda bir klavye profili zaten var", "已存在同名键盘配置", "इस नाम की कीबोर्ड प्रोफ़ाइल पहले से मौजूद है",
+        "Ya existe un perfil de teclado con este nombre", "يوجد بالفعل ملف إعدادات للوحة المفاتيح بهذا الاسم",
+        "Un profil de clavier portant ce nom existe déjà", "Já existe um perfil de teclado com este nome",
+        "Профиль клавиатуры с таким именем уже существует", "Ein Tastaturprofil mit diesem Namen ist bereits vorhanden",
+        "この名前のキーボードプロファイルは既に存在します"),
+    "Add executable...": (
+        "Çalıştırılabilir dosya ekle...", "添加可执行文件...", "निष्पादन योग्य फ़ाइल जोड़ें...", "Añadir ejecutable...",
+        "إضافة ملف تنفيذي...", "Ajouter un exécutable...", "Adicionar executável...", "Добавить исполняемый файл...",
+        "Programmdatei hinzufügen...", "実行ファイルを追加..."),
+    "Pick running game...": (
+        "Çalışan oyunu seç...", "选择正在运行的游戏...", "चल रहा गेम चुनें...", "Elegir juego en ejecución...",
+        "اختيار لعبة قيد التشغيل...", "Choisir un jeu en cours...", "Escolher jogo em execução...",
+        "Выбрать запущенную игру...", "Laufendes Spiel auswählen...", "実行中のゲームを選択..."),
+    "Remove": ("Kaldır", "移除", "हटाएँ", "Quitar", "إزالة", "Retirer", "Remover", "Убрать", "Entfernen", "解除"),
+    "Executable": (
+        "Çalıştırılabilir dosya", "可执行文件", "निष्पादन योग्य फ़ाइल", "Ejecutable", "الملف التنفيذي",
+        "Exécutable", "Executável", "Исполняемый файл", "Programmdatei", "実行ファイル"),
+    "No running programs found.": (
+        "Çalışan program bulunamadı.", "未找到正在运行的程序。", "कोई चलता हुआ प्रोग्राम नहीं मिला।",
+        "No se encontraron programas en ejecución.", "لم يُعثر على برامج قيد التشغيل.",
+        "Aucun programme en cours d'exécution trouvé.", "Nenhum programa em execução foi encontrado.",
+        "Запущенные программы не найдены.", "Keine laufenden Programme gefunden.", "実行中のプログラムが見つかりません。"),
+    "No keyboard lighting to save": (
+        "Kaydedilecek klavye aydınlatması yok", "没有可保存的键盘灯光设置", "सहेजने के लिए कोई कीबोर्ड प्रकाश सेटिंग नहीं है",
+        "No hay ajustes de iluminación del teclado que guardar", "لا توجد إعدادات إضاءة للوحة المفاتيح لحفظها",
+        "Aucun réglage d'éclairage du clavier à enregistrer", "Não há configurações de iluminação do teclado para salvar",
+        "Нет настроек подсветки клавиатуры для сохранения", "Keine Tastaturbeleuchtung zum Speichern vorhanden",
+        "保存できるキーボードの照明設定がありません"),
+    "Too many keyboard profiles": (
+        "Klavye profili sınırına ulaşıldı", "键盘配置数量已达上限", "कीबोर्ड प्रोफ़ाइल की संख्या सीमा तक पहुँच गई है",
+        "Se ha alcanzado el límite de perfiles de teclado", "تم بلوغ الحد الأقصى لملفات إعدادات لوحة المفاتيح",
+        "Le nombre maximal de profils de clavier est atteint", "O limite de perfis de teclado foi atingido",
+        "Достигнут предел числа профилей клавиатуры", "Die maximale Anzahl an Tastaturprofilen ist erreicht",
+        "キーボードプロファイルの上限に達しました"),
+    "Unknown keyboard profile": (
+        "Bilinmeyen klavye profili", "未知的键盘配置", "अज्ञात कीबोर्ड प्रोफ़ाइल", "Perfil de teclado desconocido",
+        "ملف إعدادات لوحة المفاتيح غير معروف", "Profil de clavier inconnu", "Perfil de teclado desconhecido",
+        "Неизвестный профиль клавиатуры", "Unbekanntes Tastaturprofil", "不明なキーボードプロファイルです"),
+    "The keyboard profile changed": (
+        "Klavye profili değişti", "键盘配置已更改", "कीबोर्ड प्रोफ़ाइल बदल गई है", "El perfil de teclado ha cambiado",
+        "تغيّر ملف إعدادات لوحة المفاتيح", "Le profil du clavier a changé", "O perfil do teclado mudou",
+        "Профиль клавиатуры изменился", "Das Tastaturprofil wurde geändert", "キーボードプロファイルが変更されました"),
+    "Invalid keyboard profile name": (
+        "Geçersiz klavye profili adı", "键盘配置名称无效", "कीबोर्ड प्रोफ़ाइल का नाम अमान्य है",
+        "Nombre de perfil de teclado no válido", "اسم ملف إعدادات لوحة المفاتيح غير صالح",
+        "Nom de profil de clavier invalide", "Nome de perfil de teclado inválido",
+        "Недопустимое имя профиля клавиатуры", "Ungültiger Tastaturprofilname", "キーボードプロファイル名が無効です"),
+    "Invalid keyboard profile id": (
+        "Geçersiz klavye profili kimliği", "键盘配置 ID 无效", "कीबोर्ड प्रोफ़ाइल की आईडी अमान्य है",
+        "Identificador de perfil de teclado no válido", "معرّف ملف إعدادات لوحة المفاتيح غير صالح",
+        "Identifiant de profil de clavier invalide", "Identificador de perfil de teclado inválido",
+        "Недопустимый идентификатор профиля клавиатуры", "Ungültige Tastaturprofil-ID", "キーボードプロファイル ID が無効です"),
+    "Delete keyboard profile {name}?": (
+        "{name} klavye profili silinsin mi?", "删除键盘配置 {name}？", "कीबोर्ड प्रोफ़ाइल {name} हटाएँ?",
+        "¿Eliminar el perfil de teclado {name}?", "هل تريد حذف ملف إعدادات لوحة المفاتيح {name}؟",
+        "Supprimer le profil de clavier {name} ?", "Excluir o perfil de teclado {name}?",
+        "Удалить профиль клавиатуры {name}?", "Tastaturprofil {name} löschen?", "キーボードプロファイル {name} を削除しますか？"),
+    "Profile name must be 1 to 40 characters.": (
+        "Profil adı 1 ile 40 karakter arasında olmalıdır.", "配置名称必须为 1 到 40 个字符。",
+        "प्रोफ़ाइल का नाम 1 से 40 अक्षरों का होना चाहिए।", "El nombre del perfil debe tener entre 1 y 40 caracteres.",
+        "يجب أن يتكون اسم ملف الإعدادات من 1 إلى 40 حرفًا.", "Le nom du profil doit comporter entre 1 et 40 caractères.",
+        "O nome do perfil deve ter de 1 a 40 caracteres.", "Имя профиля должно содержать от 1 до 40 символов.",
+        "Der Profilname muss 1 bis 40 Zeichen lang sein.", "プロファイル名は1～40文字で入力してください。"),
+    "Invalid game executable name": (
+        "Geçersiz oyun dosyası adı", "游戏可执行文件名无效", "गेम की निष्पादन योग्य फ़ाइल का नाम अमान्य है",
+        "Nombre de ejecutable de juego no válido", "اسم الملف التنفيذي للعبة غير صالح",
+        "Nom d'exécutable de jeu invalide", "Nome de executável de jogo inválido", "Недопустимое имя исполняемого файла игры",
+        "Ungültiger Name der Spielprogrammdatei", "ゲームの実行ファイル名が無効です"),
+    "Too many game profiles": (
+        "Oyun profili sınırına ulaşıldı", "游戏配置数量已达上限", "गेम प्रोफ़ाइल की संख्या सीमा तक पहुँच गई है",
+        "Se ha alcanzado el límite de perfiles de juegos", "تم بلوغ الحد الأقصى لملفات إعدادات الألعاب",
+        "Le nombre maximal de profils de jeux est atteint", "O limite de perfis de jogos foi atingido",
+        "Достигнут предел числа профилей игр", "Die maximale Anzahl an Spielprofilen ist erreicht",
+        "ゲームプロファイルの上限に達しました"),
+    "Could not apply the game keyboard profile: {e}": (
+        "Oyunun klavye profili uygulanamadı: {e}", "无法应用游戏键盘配置：{e}", "गेम की कीबोर्ड प्रोफ़ाइल लागू नहीं हो सकी: {e}",
+        "No se pudo aplicar el perfil de teclado del juego: {e}", "تعذّر تطبيق ملف إعدادات لوحة المفاتيح للعبة: {e}",
+        "Impossible d'appliquer le profil de clavier du jeu : {e}", "Não foi possível aplicar o perfil de teclado do jogo: {e}",
+        "Не удалось применить профиль клавиатуры для игры: {e}", "Das Tastaturprofil des Spiels konnte nicht angewendet werden: {e}",
+        "ゲームのキーボードプロファイルを適用できませんでした: {e}"),
     'The built-in eBPF GPU engine was removed. eBPF GPU switching now uses cardwire: install cardwire and pick it as the GPU backend.': (
         'Yerleşik eBPF GPU motoru kaldırıldı. eBPF GPU geçişi artık cardwire kullanıyor: cardwire kurun ve GPU arka ucu olarak seçin.',
         '内置 eBPF GPU 引擎已移除。eBPF GPU 切换现在使用 cardwire：请安装 cardwire 并将其选为 GPU 后端。',
@@ -383,6 +543,15 @@ _T = {
         "Эко через прошивку ноутбука; нужна перезагрузка",
         "Eco über die Laptop-Firmware; Neustart erforderlich",
         "ノートPCのファームウェア経由で Eco を有効化。再起動が必要です"),
+    "Eco without a reboot: install cardwire.": (
+        "Yeniden başlatmadan Eco için cardwire kurun.", "无需重启即可使用 Eco：请安装 cardwire。",
+        "रीबूट के बिना Eco: cardwire इंस्टॉल करें।", "Eco sin reiniciar: instala cardwire.",
+        "Eco بدون إعادة تشغيل: ثبّت cardwire.", "Eco sans redémarrage : installez cardwire.",
+        "Eco sem reiniciar: instale o cardwire.", "Eco без перезагрузки: установите cardwire.",
+        "Eco ohne Neustart: cardwire installieren.", "再起動なしの Eco：cardwire をインストールしてください。"),
+    "How to install": (
+        "Nasıl kurulur", "如何安装", "कैसे इंस्टॉल करें", "Cómo instalarlo", "طريقة التثبيت",
+        "Comment l'installer", "Como instalar", "Как установить", "Installationsanleitung", "インストール方法"),
     "Uses the installed cardwire service: Eco without a reboot": (
         "Kurulu cardwire servisini kullanır: yeniden başlatmadan Eco",
         "使用已安装的 cardwire 服务：无需重启即可启用节能模式",
@@ -683,7 +852,7 @@ _T = {
     # ---- fanlar ve güç ----
     "Add mode": ("Mod ekle", "添加模式", "मोड जोड़ें", "Añadir modo", "إضافة وضع", "Ajouter un mode", "Adicionar modo",
                  "Добавить режим", "Modus hinzufügen", "モードを追加"),
-    "Rename": ("Adlandır", "重命名", "नाम बदलें", "Renombrar", "إعادة التسمية", "Renommer", "Renomear", "Переименовать",
+    "Rename": ("Yeniden adlandır", "重命名", "नाम बदलें", "Renombrar", "إعادة التسمية", "Renommer", "Renomear", "Переименовать",
                "Umbenennen", "名前を変更"),
     "Delete": ("Sil", "删除", "हटाएँ", "Eliminar", "حذف", "Supprimer", "Excluir", "Удалить", "Löschen", "削除"),
     "Mode name": ("Mod adı", "模式名称", "मोड का नाम", "Nombre del modo", "اسم الوضع", "Nom du mode", "Nome do modo",
@@ -1169,6 +1338,20 @@ _T = {
     "Aura keyboard not found": ("Aura klavye bulunamadı", "未找到 Aura 键盘", "Aura कीबोर्ड नहीं मिला", "No se encontró el teclado Aura",
                                 "لم يتم العثور على لوحة مفاتيح Aura", "Clavier Aura introuvable", "Teclado Aura não encontrado",
                                 "Клавиатура Aura не найдена", "Aura-Tastatur nicht gefunden", "Aura キーボードが見つかりません"),
+    "per-key colors are not supported on this keyboard": (
+        "Bu klavyede tuşlara ayrı renk verilemiyor", "此键盘不支持逐键颜色", "यह कीबोर्ड हर कुंजी के लिए अलग रंग का समर्थन नहीं करता",
+        "Este teclado no admite colores por tecla", "لا تدعم لوحة المفاتيح هذه ألوانًا منفصلة لكل مفتاح",
+        "Ce clavier ne prend pas en charge les couleurs par touche", "Este teclado não suporta cores por tecla",
+        "Эта клавиатура не поддерживает отдельные цвета клавиш", "Diese Tastatur unterstützt keine Farben pro Taste",
+        "このキーボードはキーごとの色設定に対応していません"),
+    "invalid key colors": (
+        "Tuş renkleri geçersiz", "按键颜色无效", "कुंजियों के रंग अमान्य हैं", "Colores de teclas no válidos",
+        "ألوان المفاتيح غير صالحة", "Couleurs des touches invalides", "Cores de teclas inválidas",
+        "Недопустимые цвета клавиш", "Ungültige Tastenfarben", "キーの色が無効です"),
+    "short Aura report write": (
+        "Aura renk verisi eksik yazıldı", "Aura 报告写入不完整", "Aura रिपोर्ट पूरी नहीं लिखी गई", "El informe Aura se escribió parcialmente",
+        "لم تُكتب بيانات Aura بالكامل", "Écriture incomplète du rapport Aura", "Gravação incompleta do relatório Aura",
+        "Отчёт Aura записан не полностью", "Aura-Bericht unvollständig geschrieben", "Aura レポートが完全に書き込まれませんでした"),
     "This CPU is not supported": ("Bu işlemci desteklenmiyor", "不支持此 CPU", "यह CPU सपोर्टेड नहीं है", "Esta CPU no es compatible",
                                   "هذا المعالج غير مدعوم", "Ce processeur n'est pas pris en charge", "Esta CPU não é suportada",
                                   "Этот процессор не поддерживается", "Dieser Prozessor wird nicht unterstützt",

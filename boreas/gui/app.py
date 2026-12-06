@@ -6,12 +6,13 @@ import html
 import os
 import subprocess
 import sys
+import threading
 
-from PySide6.QtCore import QLibraryInfo, QPointF, QSettings, QSize, Qt, QTimer, QTranslator, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QLibraryInfo, QObject, QPoint, QPointF, QSettings, QSignalBlocker, QSize, Qt, QTimer, QTranslator, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QGridLayout, QHBoxLayout, QLabel,
-                               QMenu, QMessageBox, QPushButton, QSlider, QStackedWidget,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                               QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from .. import __version__, i18n, setup, update
@@ -20,6 +21,8 @@ from ..client import DaemonError, call  # noqa: F401  (the tests use DaemonError
 from . import screen
 from .common import ACCENT, MODE_COLORS, Hold, T, apply_theme, bus, run_async, u, uv, watch_system_theme
 from .fans import FansWindow
+from .lighting import KBD_COLUMN_WIDTH, KBD_ROW_HEIGHT, KeyboardLighting, fixed_combo
+from .profile import ProfileEditor, profile_button, profile_name
 from .widgets import (Segmented, Switch, ValueSlider, card, fan_icon, footer_bar, hint, hline, row,
                       scroll_page, theme_icon)
 
@@ -37,24 +40,6 @@ GPU_HINTS = {
 }
 # Always hold the dGPU device open; not counted in the status line (the tooltip still lists them)
 GPU_SYSTEM_USERS = ("systemd", "systemd-logind", "nvidia-powerd", "nvidia-persiste")
-AURA_MODES = [("static", "Static"), ("breathe", "Breathe"), ("cycle", "Color cycle"),
-              ("rainbow", "Rainbow"), ("strobe", "Strobe")]   # until the service says what the keyboard has
-AURA_LABELS = {**dict(AURA_MODES), "zones": "Zones", "star": "Star", "rain": "Rain", "highlight": "Highlight",
-               "laser": "Laser", "ripple": "Ripple", "comet": "Comet", "flash": "Flash",
-               "heatmap": "Heatmap", "gpu": "GPU mode", "battery": "Battery"}
-AURA_ZONES = ("zones", "Zones")
-AURA_ZONE_COUNT = 4
-AURA_TWO_COLORS = ("breathe",)  # the effects that use the second color
-
-
-def aura_two_colors(mode, status) -> bool:
-    """Whether the effect takes a second color. The firmware path of a TUF keyboard takes one, also for breathe."""
-    return mode in AURA_TWO_COLORS and not (status or {}).get("aura_one_color")
-
-
-AURA_NO_COLOR = ("zones", "heatmap", "gpu", "battery")  # the color comes from the zones or from the machine
-AURA_SPEEDS = [("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")]
-
 # rows with segmented buttons: keep them off the lines above and below
 SEG_ROW = 70
 
@@ -142,18 +127,51 @@ def tray_icon(color: str) -> QIcon:
     return ic
 
 
-def _combo(width: int) -> QComboBox:
-    cb = QComboBox()
-    cb.setFixedWidth(u(width))
-    cb.setCursor(Qt.PointingHandCursor)
-    return cb
-
-
 SCREEN_TRIES = 5
 SCREEN_RETRY_MS = 4000
 
 
-class MainWindow(QWidget):
+class KeyWaiter(QObject):
+    opened = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.stopped = threading.Event()
+        self.thread = None
+
+    def start(self):
+        if self.thread is None:
+            self.thread = threading.Thread(target=self.run, name="boreas-key-wait", daemon=True)
+            self.thread.start()
+
+    def run(self):
+        since = None
+        while not self.stopped.is_set():
+            try:
+                reply = call("wait_key", since=since if since is not None else 0,
+                             timeout=0 if since is None else 25, _stop=self.stopped)
+                counter = reply["open"]
+                if since is not None and counter > since and not self.stopped.is_set():
+                    self.opened.emit()
+                since = counter
+            except (DaemonError, KeyError, TypeError):
+                since = None  # a restarted service has its own counter
+                self.stopped.wait(3)
+
+    def stop(self):
+        self.stopped.set()
+        if self.thread is not None:
+            self.thread.join(timeout=1)
+
+
+CARDWIRE_HELP_URL = f"https://github.com/{update.REPO}/blob/main/docs/gpu-engine.md#cardwire-backend-d-bus"
+
+
+def wayland_session():
+    return bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
+class MainWindow(QWidget, KeyboardLighting):
     def __init__(self):
         super().__init__()
         self.setObjectName("root")
@@ -163,6 +181,7 @@ class MainWindow(QWidget):
         self.settings = QSettings("boreas", "boreas")
         self.status: dict = {}
         self.fans_window: FansWindow | None = None
+        self.profile_editor: ProfileEditor | None = None
         self.page = "main"
         self.last_ac = None
         self.busy = False
@@ -181,6 +200,9 @@ class MainWindow(QWidget):
         self.update_version = ""  # version number if GitHub has a newer version
         self.updating = False     # "Update" was pressed, download/install in progress
         self.quitting = False
+        self.key_waiter = KeyWaiter(self)
+        self.key_waiter.opened.connect(self._key_opened, Qt.QueuedConnection)
+        QApplication.instance().aboutToQuit.connect(self.key_waiter.stop)
         # do not refuse to close when the session ends either
         QApplication.instance().commitDataRequest.connect(lambda _: setattr(self, "quitting", True))
 
@@ -189,7 +211,7 @@ class MainWindow(QWidget):
         root.setSpacing(0)
 
         # Header: name + subtitle, "Fans and power" at the top right
-        head = QWidget()
+        head = self.main_header = QWidget()
         # grid: title and buttons on one row, subtitle and live info on the row below (aligned)
         hg = QGridLayout(head)
         hg.setContentsMargins(u(24), uv(20), u(24), 0)
@@ -316,6 +338,14 @@ class MainWindow(QWidget):
             self.gpu_backend_seg.add(key, label).setToolTip(tooltip)
         self.gpu_backend_row = row(_("GPU engine"), self.gpu_backend_seg, height=SEG_ROW)
         lay.addWidget(self.gpu_backend_row)
+        # cardwire is the user's to install; without it the engine row above stays hidden
+        self.gpu_cardwire_hint = hint(
+            _("Eco without a reboot: install cardwire.")
+            + f' <a href="{CARDWIRE_HELP_URL}" style="color:#2F7CF6;">' + _("How to install") + "</a>")
+        self.gpu_cardwire_hint.setTextFormat(Qt.RichText)
+        self.gpu_cardwire_hint.setOpenExternalLinks(True)
+        self.gpu_cardwire_hint.hide()
+        lay.addWidget(self.gpu_cardwire_hint)
         self.gpu_card = card_
         cl.addWidget(card_)
 
@@ -336,65 +366,31 @@ class MainWindow(QWidget):
 
         # Keyboard
         card_, lay, self.kbd_info = card(_("Keyboard"))
-        self.aura_mode = _combo(266)
-        for k, label in AURA_MODES:
-            self.aura_mode.addItem(_(label), k)
-        self.aura_speed = _combo(340)
-        for k, label in AURA_SPEEDS:
-            self.aura_speed.addItem(_(label), k)
-        self.aura_color = QPushButton()
-        self.aura_color.setFixedSize(u(60), uv(40))
-        self.aura_color.setCursor(Qt.PointingHandCursor)
-        self.aura_color.clicked.connect(self.pick_color)
-        self.color = QColor(self.settings.value("aura_color", "#ff0000"))
-        # the second color of the effects that fade between two; None = the same as the first
-        self.aura_color2 = QPushButton()
-        self.aura_color2.setFixedSize(u(60), uv(40))
-        self.aura_color2.setCursor(Qt.PointingHandCursor)
-        self.aura_color2.setToolTip(_("Second color"))
-        self.aura_color2.clicked.connect(self.pick_color2)
-        saved = self.settings.value("aura_color2", "")
-        self.color2 = QColor(saved) if saved and QColor(saved).isValid() else None
-        # one color per keyboard zone, left to right
-        saved = [QColor(x) for x in str(self.settings.value("aura_zones", "")).split(",") if x]
-        ok = len(saved) == AURA_ZONE_COUNT and all(c.isValid() for c in saved)
-        self.zone_colors = saved if ok else [QColor(self.color) for _i in range(AURA_ZONE_COUNT)]
-        self.aura_zone_buttons = []
-        bolgeler = QHBoxLayout()
-        bolgeler.setSpacing(u(10))
-        for i in range(AURA_ZONE_COUNT):
-            b = QPushButton()
-            b.setFixedSize(u(60), uv(40))
-            b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip(_("Zone {n}").format(n=i + 1))
-            b.clicked.connect(lambda _checked=False, i=i: self.pick_zone(i))
-            bolgeler.addWidget(b)
-            self.aura_zone_buttons.append(b)
-        self.kbd_level = QSlider(Qt.Horizontal)
-        self.kbd_level.setFixedSize(u(340), max(u(28), 22))  # do not clip the handle
-        self.kbd_level.setRange(0, 3)
-        self.kbd_level.setPageStep(1)
-        self.kbd_level.sliderReleased.connect(self.set_kbd)
-        self.kbd_level.actionTriggered.connect(lambda a: self._slider_action(a, self.set_kbd))
-        efekt = QHBoxLayout()
-        efekt.setSpacing(u(14))
-        efekt.addWidget(self.aura_mode)
-        efekt.addWidget(self.aura_color)
-        efekt.addWidget(self.aura_color2)
-        lay.addWidget(row(_("Effect"), efekt, height=60))
+        self.kbd_profile_new = profile_button("+")
+        self.kbd_profile_new.setToolTip(_("New profile"))
+        self.kbd_profile_new.clicked.connect(self.save_kbd_profile)
+        self.kbd_profile_edit = profile_button("✎")
+        self.kbd_profile_edit.setToolTip(_("Edit profile"))
+        self.kbd_profile_edit.clicked.connect(self.open_profile_editor)
+        profiles = QHBoxLayout()
+        profiles.setSpacing(u(8))
+        self.kbd_profile = fixed_combo(KBD_COLUMN_WIDTH)
+        self.kbd_profile.setFixedWidth(u(KBD_COLUMN_WIDTH) - 2 * (self.kbd_profile_new.width() + profiles.spacing()))
+        self.kbd_profile.setFixedHeight(self.kbd_profile_new.height())
+        self.kbd_profile.addItem(_("Default"), None)
+        self.kbd_profile.activated.connect(self.apply_kbd_profile)
+        for control in (self.kbd_profile, self.kbd_profile_new, self.kbd_profile_edit):
+            profiles.addWidget(control)
+        self.profile_row = row(_("Profile"), profiles, height=KBD_ROW_HEIGHT)
+        self.profile_row.setEnabled(False)
+        self.kbd_profile_edit.setEnabled(False)
+        lay.addWidget(self.profile_row)
         lay.addWidget(hline())
-        self.aura_zone_row = row(_("Zone colors"), bolgeler, height=60)
-        self.aura_zone_line = hline()
-        lay.addWidget(self.aura_zone_row)
-        lay.addWidget(self.aura_zone_line)
-        lay.addWidget(row(_("Speed"), self.aura_speed))
-        lay.addWidget(hline())
-        lay.addWidget(row(_("Brightness"), self.kbd_level, height=56))
-        self.aura_mode.activated.connect(lambda _: self.set_aura())
-        self.aura_speed.activated.connect(lambda _: self.set_aura())
-        self._paint_color()
-        self._show_color2()
+        self._build_lighting(lay, self.open_profile_editor)
+        self._build_keyboard_more(lay)
         self.kbd_card = card_
+        self._lighting_profile_id = None
+        self._render_lighting(self)
         cl.addWidget(card_)
         cl.addStretch(1)
 
@@ -413,7 +409,8 @@ class MainWindow(QWidget):
         pl = QVBoxLayout(page)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(0)
-        pl.addWidget(scroll_page(content), 1)
+        self.main_scroll = scroll_page(content)
+        pl.addWidget(self.main_scroll, 1)
 
         # Bottom bar (main page): start at login, version, Quit
         foot = QHBoxLayout()
@@ -433,17 +430,13 @@ class MainWindow(QWidget):
         foot.addStretch(1)
         foot.addWidget(ver)
         foot.addWidget(quit_btn)
-        foot_bar = footer_bar(foot)
-        pl.addWidget(foot_bar)
+        self.main_footer = footer_bar(foot)
+        pl.addWidget(self.main_footer)
         self.stack.addWidget(page)
 
         self.setFixedWidth(u(570))  # changes with the scale
         self.setMinimumHeight(u(420))
-        # open sized to the main page content; shorter if it does not fit the screen (a scroll bar appears)
-        natural = head.sizeHint().height() + content.sizeHint().height() + foot_bar.sizeHint().height() + 8
-        screen_ = QGuiApplication.primaryScreen()
-        avail = screen_.availableGeometry().height() if screen_ else 1000
-        self.resize(self.width(), max(u(420), min(natural, avail - 80)))
+        self._main_height = None
 
         # Tray
         self.tray = QSystemTrayIcon(tray_icon(MODE_COLORS[0]), self)
@@ -465,6 +458,7 @@ class MainWindow(QWidget):
         self._fan_icon()
         self._theme_icon()
         self._fit_header()
+        self._fit_main_page()
         self._screen_tries = 0
         self.screen_rates = []  # filled when kscreen-doctor answers
         self._build_screen_buttons()
@@ -475,7 +469,7 @@ class MainWindow(QWidget):
     def call(self, cmd, **kw):
         return call(cmd, **kw)
 
-    def action(self, cmd, after=None, hold=None, **kw):
+    def action(self, cmd, after=None, hold=None, completed=None, **kw):
         """Run the command in the background, then refresh the status.
         hold=(key, value): the choice stays on screen until the first fresh status after the action."""
         token = None
@@ -491,6 +485,8 @@ class MainWindow(QWidget):
                 self.error = ""
                 if after:
                     after(r)
+            if completed:
+                completed(r)
             self.refresh(then=(lambda: self._release(hold[0], token)) if hold else None)
         run_async(lambda: call(cmd, timeout=90, **kw), done)
 
@@ -595,6 +591,7 @@ class MainWindow(QWidget):
             text = ""
         self.update_info.setText(text)
         self.update_info.setVisible(bool(text))
+        self._fit_main_page()
 
     def _notice_link(self, href: str):
         if href == "update":
@@ -715,6 +712,7 @@ class MainWindow(QWidget):
         else:
             self.page = "main"
             self.stack.setCurrentIndex(0)
+            self._fit_main_page()
 
     def _fit_header(self):
         """If the title and the buttons do not fit, the "Fans and power" button shows only its icon (long translations)."""
@@ -864,6 +862,10 @@ class MainWindow(QWidget):
                     offered = True
                 b.setVisible(offered)
                 visible += offered
+            # cardwire switches without a reboot only where the firmware has an Eco to replace, on Wayland
+            self.gpu_cardwire_hint.setVisible(
+                backend == "firmware" and g.get("cardwire_installed") is False
+                and bool(g.get("has_eco")) and wayland_session())
             self.gpu_backend_div.setVisible(visible > 1)
             self.gpu_backend_row.setVisible(visible > 1)
             self.gpu_backend_seg.set_checked(self._held("gpu_backend", backend))
@@ -874,29 +876,23 @@ class MainWindow(QWidget):
         if od:
             self.overdrive.setChecked(bool(od["current"]))
 
-        kb = s.get("kbd", {})
-        if kb.get("brightness") is not None and not self.kbd_level.isSliderDown() and "kbd" not in self.hold:
-            self.kbd_level.setMaximum(kb["max"] or 3)
-            self.kbd_level.setValue(kb["brightness"])
-        a = s.get("aura")
-        if not self.aura_mode.view().isVisible():
-            self._offer_modes(s.get("aura_modes"))
-        if a and not self.aura_mode.view().isVisible():
-            self.aura_mode.setCurrentIndex(max(0, self.aura_mode.findData(a["mode"])))
-            self.aura_speed.setCurrentIndex(max(0, self.aura_speed.findData(a.get("speed", "normal"))))
-            self.color = QColor(*a["color"])
-            if a.get("color2"):
-                self.color2 = QColor(*a["color2"])
-            if a.get("zones"):
-                self.zone_colors = [QColor(*z) for z in a["zones"]]
-            self._paint_color()
-            self._show_color2()
-        self.aura_mode.setEnabled(s.get("aura_device", False))
-        self.aura_color.setEnabled(s.get("aura_device", False))
-        self.aura_color2.setEnabled(s.get("aura_device", False))
-        for b in self.aura_zone_buttons:
-            b.setEnabled(s.get("aura_device", False))
-        self.aura_speed.setEnabled(s.get("aura_device", False))
+        keys_listening = bool(s.get("keys_listening"))
+        for widget in self.key_rows:
+            widget.setVisible(keys_listening)
+        has_layout = bool(s.get("aura_layout"))  # the daemon supplies a layout only for per-key keyboards
+        self.fan_led_row.setVisible(has_layout)
+        # the Fan key color needs a line above it only under the key rows
+        self.fan_led_line.setVisible(has_layout and keys_listening)
+        self.kbd_more.setVisible(keys_listening or has_layout)
+        if not (keys_listening or has_layout):
+            self.more_window.hide()
+        elif self.more_window.isVisible():
+            self._fit_keyboard_more()
+        for key, default in (("rog_key", "open"), ("fan_key", "next_mode"), ("fan_led", "mode")):
+            combo = getattr(self, key)
+            if not combo.view().isVisible():
+                combo.setCurrentIndex(combo.findData(self._held(key, s.get(key, default))))
+        self._render_keyboard()
 
         bat = s.get("battery", {})
         if bat.get("limit") and not self.charge.isSliderDown() and "charge" not in self.hold:
@@ -990,6 +986,7 @@ class MainWindow(QWidget):
             self.screen_seg.add(k, label)
         self.screen_row.setVisible(bool(items))  # the row is hidden without kscreen-doctor
         self._fit_screen_card()
+        self._fit_main_page()
         first = rates and not self.screen_rates
         self.screen_rates = rates
         if info:
@@ -1092,77 +1089,191 @@ class MainWindow(QWidget):
         self.screen_div.setVisible(all(rows))
         self.screen_card.setVisible(any(rows))
 
+    def _fit_main_page(self):
+        if self.page != "main":
+            return
+        # Measure at the full page width so a scrollbar from the previous layout cannot affect wrapping.
+        width = self.width()
+        # Keep a few pixels of slack for size hints that settle after Qt polishes newly shown controls.
+        height = self.main_header.heightForWidth(width) + self.main_footer.sizeHint().height() + 8
+        content = self.main_scroll.widget()
+        height += content.heightForWidth(width)
+        if not self.notice.isHidden():
+            height += self.notice.heightForWidth(width)
+        screen_ = self.screen()
+        available = screen_.availableGeometry().height() if screen_ else 1000
+        frame_height = self.frameGeometry().height() - self.height()
+        height = max(self.minimumHeight(), min(height, available - frame_height))
+        # Leave a manually resized window alone until the preferred height changes.
+        if height != self._main_height:
+            self._main_height = height
+            self.resize(width, height)
+
     def set_overdrive(self):
         self.action("set_overdrive", value=1 if self.overdrive.isChecked() else 0)
 
-    def set_kbd(self):
-        self.action("set_kbd", hold=("kbd", self.kbd_level.value()), brightness=self.kbd_level.value())
+    def _build_keyboard_more(self, lay):
+        """The row that opens the "More" window, and that window: key actions and the Fan key color.
 
-    def _paint_color(self):
-        for button, color in ((self.aura_color, self.color), (self.aura_color2, self.color2 or self.color),
-                              *zip(self.aura_zone_buttons, self.zone_colors)):
-            button.setStyleSheet(f"QPushButton {{ background:{color.name()}; border:1px solid rgba(0,0,0,0.15);"
-                                 " border-radius:8px; padding:0; }")
+        A window of its own, so the card keeps its height and the main page never has to scroll for them."""
+        self.kbd_more = QWidget()
+        more = QVBoxLayout(self.kbd_more)
+        more.setContentsMargins(0, 0, 0, 0)
+        more.setSpacing(0)
+        more.addWidget(hline())
+        self.kbd_more_button = QPushButton()
+        self.kbd_more_button.setObjectName("kbdmore")
+        self.kbd_more_button.setFixedHeight(uv(KBD_ROW_HEIGHT))
+        self.kbd_more_button.setCursor(Qt.PointingHandCursor)
+        opener = QHBoxLayout(self.kbd_more_button)
+        opener.setContentsMargins(0, 0, 0, 0)
+        label = QLabel(_("More"))
+        self.kbd_more_button.setAccessibleName(label.text())
+        self.kbd_more_chevron = QLabel("›")
+        for part in (label, self.kbd_more_chevron):
+            part.setAttribute(Qt.WA_TransparentForMouseEvents)
+        opener.addWidget(label, 1)
+        opener.addWidget(self.kbd_more_chevron)
+        more.addWidget(self.kbd_more_button)
+        self.kbd_more_button.clicked.connect(self.open_keyboard_more)
+        self.kbd_more.hide()
+        lay.addWidget(self.kbd_more)
 
-    def _show_color2(self):
-        """Only the color controls the chosen effect uses are on screen."""
-        mode = self.aura_mode.currentData()
-        self.aura_color.setVisible(mode not in AURA_NO_COLOR)
-        self.aura_color2.setVisible(aura_two_colors(mode, self.status))
-        self.aura_zone_row.setVisible(mode == AURA_ZONES[0])
-        self.aura_zone_line.setVisible(mode == AURA_ZONES[0])
+        self.more_window = QDialog(None, Qt.Window)
+        self.more_window.setObjectName("root")
+        self.more_window.setAttribute(Qt.WA_StyledBackground, True)
+        self.more_window.setWindowIcon(self.windowIcon())
+        self.more_window.setWindowTitle(_("More"))
+        self.more_window.setModal(False)
+        outer = QVBoxLayout(self.more_window)
+        outer.setContentsMargins(u(16), uv(16), u(16), uv(16))
+        frame = QFrame()
+        frame.setObjectName("card")
+        rows = QVBoxLayout(frame)
+        rows.setContentsMargins(u(20), uv(6), u(20), uv(6))
+        rows.setSpacing(0)
+        outer.addWidget(frame)
+        outer.addStretch(1)
+        self.kbd_more_rows = frame
+        self.key_rows = []
+        for key, label, choices in (
+                ("rog_key", _("ROG key"), (("open", _("Open Boreas")),
+                                           ("next_mode", _("Next mode")), ("none", _("Nothing")))),
+                ("fan_key", _("Fan key"), (("next_mode", _("Next mode")), ("none", _("Nothing"))))):
+            combo = fixed_combo(KBD_COLUMN_WIDTH)
+            for value, text in choices:
+                combo.addItem(text, value)
+            setattr(self, key, combo)
+            combo.activated.connect(lambda _index, key=key: self.set_keyboard_option(key))
+            if self.key_rows:
+                self.key_rows.append(hline())
+            self.key_rows.append(row(label, combo, height=KBD_ROW_HEIGHT))
+        self.fan_led = fixed_combo(KBD_COLUMN_WIDTH)
+        self.fan_led.addItem(_("Follows mode"), "mode")
+        self.fan_led.addItem(_("Off"), "off")
+        self.fan_led.activated.connect(lambda _index: self.set_keyboard_option("fan_led"))
+        self.fan_led_line = hline()
+        self.fan_led_row = row(_("Fan key color"), self.fan_led, height=KBD_ROW_HEIGHT)
+        for widget in (*self.key_rows, self.fan_led_line, self.fan_led_row):
+            rows.addWidget(widget)
+            widget.hide()
 
-    def _offer_modes(self, modes):
-        """The effect list is what the service says this keyboard has."""
-        modes = [m for m in modes or () if m in AURA_LABELS]
-        have = [self.aura_mode.itemData(i) for i in range(self.aura_mode.count())]
-        if not modes or modes == have:
+    def open_keyboard_more(self):
+        window = self.more_window
+        self._fit_keyboard_more()
+        if not window.isVisible():
+            # over the main window, a little in from its corner
+            window.move(self.frameGeometry().topLeft() + QPoint(u(24), uv(60)))
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _fit_keyboard_more(self):
+        """As tall as the rows this machine has; the width holds a label and the combo column."""
+        window = self.more_window
+        window.setFixedWidth(u(560))
+        # A row hidden in this same pass only invalidates its layout on the next
+        # event-loop turn, so the stale size would be measured here.
+        self.kbd_more_rows.layout().invalidate()
+        self.kbd_more_rows.updateGeometry()
+        window.layout().invalidate()
+        window.layout().activate()
+        window.setFixedHeight(window.layout().minimumSize().height())
+
+    def _render_keyboard(self):
+        profiles = sorted(self.status.get("kbd_profiles", []), key=lambda p: p["name"].casefold())
+        active = self.status.get("kbd_profile_active")
+        combo = self.kbd_profile
+        if not combo.view().isVisible():
+            choices = [(_("Default"), None)] + [(p["name"], p["id"]) for p in profiles]
+            current = [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
+            with QSignalBlocker(combo):
+                if choices != current:
+                    combo.clear()
+                    for name, profile_id in choices:
+                        combo.addItem(name, profile_id)
+                combo.setCurrentIndex(max(0, combo.findData(self._held("kbd_profile", active))))
+        self.profile_row.setEnabled(bool(self.status.get("aura_device")))
+        self.kbd_profile_edit.setEnabled(combo.currentData() == active)  # Default (None) is editable too
+        self._render_lighting(self, profile_changed=active != self._lighting_profile_id)
+        self._lighting_profile_id = active
+        if self.profile_editor is not None:
+            self.profile_editor.render()
+
+    def apply_kbd_profile(self, index):
+        profile_id = self.kbd_profile.itemData(index)
+        self.kbd_profile_edit.setEnabled(profile_id == self.status.get("kbd_profile_active"))
+        self.action("kbd_profile_apply", id=profile_id, hold=("kbd_profile", profile_id))
+
+    def save_kbd_profile(self):
+        name = profile_name(self, _("New profile"))
+        if name is None:
             return
-        current = self.aura_mode.currentData()
-        self.aura_mode.clear()
-        for m in modes:
-            self.aura_mode.addItem(_(AURA_LABELS[m]), m)
-        self.aura_mode.setCurrentIndex(max(0, self.aura_mode.findData(current)))
+        request = {"name": name}
+        if not self.status.get("aura"):
+            staged = self.profile_editor.staged_aura() if self.profile_editor is not None else None
+            mode = self.aura_mode.currentData()
+            request["aura"] = staged or self._shown_aura("static" if mode == "keys" else mode)
+        # A save activates the new profile. Open once the normal refresh has read it.
+        self.action("kbd_profile_save", after=lambda _reply: self.pending.append(self.open_profile_editor), **request)
 
-    def pick_zone(self, i: int):
-        c = QColorDialog.getColor(self.zone_colors[i], self, _("Zone {n}").format(n=i + 1))
-        if c.isValid():
-            self.zone_colors[i] = c
-            self.settings.setValue("aura_zones", ",".join(z.name() for z in self.zone_colors))
-            self._paint_color()
-            self.set_aura()
-
-    def pick_color(self):
-        c = QColorDialog.getColor(self.color, self, _("Keyboard color"))
-        if c.isValid():
-            self.color = c
-            self.settings.setValue("aura_color", c.name())
-            self._paint_color()
-            self.set_aura()
-
-    def pick_color2(self):
-        c = QColorDialog.getColor(self.color2 or self.color, self, _("Second color"))
-        if c.isValid():
-            self.color2 = c
-            self.settings.setValue("aura_color2", c.name())
-            self._paint_color()
-            self.set_aura()
-
-    def set_aura(self):
+    def set_aura(self, *_args):
         self._show_color2()
-        mode = self.aura_mode.currentData()
-        two = self.color2 if aura_two_colors(mode, self.status) else None
-        self.action("set_aura", mode=mode,
-                    color=[self.color.red(), self.color.green(), self.color.blue()],
-                    color2=[two.red(), two.green(), two.blue()] if two else None,
-                    zones=[[z.red(), z.green(), z.blue()] for z in self.zone_colors]
-                    if mode == AURA_ZONES[0] else None,
-                    speed=self.aura_speed.currentData())
+        self._fit_main_page()
+        self.action("set_aura", **self._shown_aura(self.aura_mode.currentData()))
+
+    set_speed = set_aura
+
+    def set_kbd(self):
+        value = self.kbd_level.value()
+        self.action("set_kbd", hold=("kbd", value), brightness=value)
+
+    def _brightness_action(self, action):
+        self._slider_action(action, self.set_kbd)
+
+    def _profile_editor(self):
+        if self.profile_editor is None:
+            self.profile_editor = ProfileEditor(self)
+        return self.profile_editor
+
+    def open_profile_editor(self):
+        editor = self._profile_editor()
+        editor.render()
+        if editor.isMinimized():
+            editor.showNormal()
+        else:
+            editor.show()
+        editor.raise_()
+        editor.activateWindow()
 
     def set_charge(self):
         v = round(self.charge.value() / 5) * 5
         self.charge.setValue(v)
         self.action("set_charge_limit", hold=("charge", v), value=v)
+
+    def set_keyboard_option(self, key):
+        value = getattr(self, key).currentData()
+        self.action("set_" + key, hold=(key, value), value=value)
 
     def set_autostart(self):
         if self.autostart.isChecked():
@@ -1195,15 +1306,21 @@ class MainWindow(QWidget):
         self.activateWindow()
         self.refresh()
 
+    def _key_opened(self):
+        if not self.quitting:
+            self.show_near_tray()
+
     def quit_app(self):
         # In Qt 6 quit() first tries to close the windows; a refused closeEvent cancels the exit
         self.quitting = True
+        self.key_waiter.stop()
         QApplication.quit()
         # if a window still refuses, quit is silently cancelled; nothing should stop Quit
         QTimer.singleShot(1500, lambda: QApplication.exit(0))
 
     def closeEvent(self, e):
         if self.quitting:
+            self.key_waiter.stop()
             e.accept()
             return
         e.ignore()
@@ -1265,10 +1382,14 @@ def main() -> int:
     server.listen(name)
 
     w = MainWindow()
+    w.key_waiter.start()
     server.newConnection.connect(lambda: (server.nextPendingConnection(), w.show_near_tray()))
     if "--hidden" not in sys.argv:
         w.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        w.key_waiter.stop()
 
 
 if __name__ == "__main__":

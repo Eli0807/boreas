@@ -45,13 +45,16 @@ Tüm gereksinimler, diller ve yazı tipleri [docs/install.md](docs/install.md) d
 ## Özellikler
 
 - Sessiz, Dengeli ve Turbo modları. Kendi modlarınızı da ekleyebilirsiniz.
-- Her mod kendi fan eğrilerini, güç limitlerini, CPU Boost'u, güç profilini ve sıcaklık hedefini saklar.
+- Her mod kendi fan eğrilerini, güç limitlerini, CPU Boost'u, güç profilini ve sıcaklık hedefini saklar. Pil için güç limitleri ayrı ayarlanabilir.
 - CPU, GPU ve orta fan için özel fan eğrileri.
 - CPU güç limitleri, NVIDIA Dynamic Boost ve GPU sıcaklık hedefi.
 - Desteklenen dizüstülerde her mod için 75-95 °C arası CPU sıcaklık hedefi. Desteklenen AMD Ryzen'de bunu CPU kendisi tutar (SMU).
 - Pilde ya da prizde modun kendiliğinden değişmesi.
+- ROG tuşuyla Boreas'ı açma ya da mod değiştirme; çekirdek değiştirmiyorsa fan tuşuyla mod değiştirme.
 - GPU modları: Eco, Standart, Optimized ve Ultimate. cardwire ile Smart.
 - Aura klavye efektleri ve parlaklığı. Aura'sı olmayan TUF modellerinde tek renk klavye ışığı.
+- Her tuşa ayrı sabit renk; şimdilik Strix 17 (G713 / G733P) klavye düzeninde.
+- Klavye profilleri: kaydedip aralarında geçtiğiniz ışık ayarları ve oyun çalışırken kendiliğinden uygulanan oyuna özel profil.
 - CPU sıcaklığını, GPU modunu ya da pili izleyen klavye rengi.
 - Pil şarj limiti.
 - Yenileme hızı ve panel overdrive. Yenileme hızı için KDE gerekir.
@@ -76,9 +79,11 @@ Başka bir modeliniz mi var? Boreas'ı çalıştırın ve bir [donanım raporu](
 boreas                   # tepsi uygulamasını açar
 boreasctl status
 boreasctl mode turbo     # silent, balanced, turbo, next, prev ya da özel bir modun kimliği
+boreasctl rog-key next   # ROG tuşu sonraki moda geçsin
 boreasctl gpu eco        # eco, standard, optimized, ultimate ya da smart (yalnız cardwire)
 boreasctl charge 80      # yüzde olarak şarj limiti
 boreasctl kbd 2          # klavye parlaklığı, 0-3
+boreasctl aura-key esc '#ff0000' w '#ffffff'
 boreasctl cputemp 85     # etkin modun hedefi, "default" kapatır
 boreasctl cpufloor 45    # hedef SPL'yi hiçbir zaman 45 W altına çekmez
 ```

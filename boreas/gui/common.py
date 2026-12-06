@@ -158,8 +158,12 @@ QPushButton#iconbtn:hover {{ background:{p['hover']}; }}
 QPushButton#fanbtn {{ background:transparent; border:none; border-radius:{u(8)}px; padding:0 {u(12)}px; font-size:{fs(15)}px; color:{p['dim']}; }}
 QPushButton#fanbtn:hover {{ background:{p['hover']}; }}
 QPushButton#fanbtn:checked {{ background:{p['navOn']}; color:{p['navOnText']}; }}
+QPushButton#kbdmore {{ background:transparent; border:1px solid transparent; border-radius:{u(8)}px; padding:0; }}
+QPushButton#kbdmore:hover {{ background:{p['hover']}; }}
+QPushButton#kbdmore:focus {{ border-color:{p['blue']}; }}
 
 {both('QComboBox')} {{ background:{p['input']}; border:1px solid {p['inputBorder']}; border-radius:{u(8)}px; padding:0 {u(14)}px; min-height:{uv(38)}px; color:{p['text']}; }}
+{both('QComboBox:disabled')} {{ color:{p['dim']}; background:transparent; }}
 QComboBox::drop-down {{ border:none; width:{u(34)}px; }}
 QComboBox::down-arrow {{ image:url({chev}); width:{u(14)}px; height:{u(14)}px; }}
 QComboBox QAbstractItemView, QComboBoxPrivateContainer {{ background:{p['card']}; color:{p['text']}; border:1px solid {p['border']}; selection-background-color:{p['fill']}; selection-color:#ffffff; outline:none; }}

@@ -30,7 +30,7 @@ import os
 import stat
 import time
 
-from . import hw
+from . import hw, keylayout
 
 AURA_ID = 0x5D
 REPORT_LEN = 64
@@ -52,7 +52,9 @@ TUF_SPEEDS = {"slow": 0, "normal": 1, "fast": 2}
 ZONES = "zones"
 ZONE_COUNT = 4
 FOLLOW_MODES = ("heatmap", "gpu", "battery")
-ALL_MODES = (*MODES, ZONES, *FOLLOW_MODES)
+KEYS = "keys"
+ALL_MODES = (*MODES, ZONES, KEYS, *FOLLOW_MODES)
+FAN_LED_MODES = ("static", KEYS, *FOLLOW_MODES)
 # The colors of the follow modes, from one palette: blue, green, amber, red
 BLUE, GREEN, AMBER, RED = (0, 140, 255), (0, 200, 80), (255, 170, 0), (255, 0, 0)
 # CPU temperature: an idle machine is blue, a working one green, amber from the mid 70s, red at 90 °C
@@ -62,6 +64,7 @@ BATTERY_STOPS = ((15, RED), (50, AMBER), (100, GREEN))
 GPU_COLORS = {"eco": GREEN, "standard": BLUE, "optimized": AMBER, "ultimate": RED,
               "smart": (180, 80, 255)}
 GPU_COLOR_OTHER = AMBER  # a mode this table does not know
+FAN_KEY_COLORS = {hw.SILENT: (90, 169, 230), hw.BALANCED: (232, 232, 232), hw.TURBO: (255, 0, 0)}
 
 MSG_SET = bytes([AURA_ID, 0xB5, 0, 0, 0])
 MSG_APPLY = bytes([AURA_ID, 0xB4])
@@ -153,12 +156,38 @@ def kind_of(answer: bytes) -> str | None:
     return KINDS.get(answer[9])
 
 
+def layout_for(kind: str | None) -> str | None:
+    """Only known bodies with a per-key controller may receive direct colors."""
+    if kind == "perkey":
+        product = hw.read(hw.DMI_PRODUCT) or ""
+        for name, products in keylayout.PRODUCT_NAMES.items():
+            if any(p in product for p in products):
+                return name
+    return None
+
+
+def has_fan_key(layout: str | None) -> bool:
+    return layout is not None and "fan" in keylayout.LAYOUTS[layout]["leds"]
+
+
+def check_keys(colors, layout: str) -> None:
+    """Socket input is strict; stored config drops invalid entries separately."""
+    leds = keylayout.LAYOUTS[layout]["leds"]
+    if not isinstance(colors, dict) or any(
+            k not in leds or not isinstance(c, list) or len(c) != 3
+            or any(type(v) is not int or not 0 <= v <= 255 for v in c)
+            for k, c in colors.items()):
+        raise ValueError("invalid key colors")
+
+
 def modes_for(kind: str | None) -> list[str]:
     """The effects offered on a keyboard of this kind, in menu order: what asusctl's aura_support.ron
     lists for most models of that kind. An unknown keyboard gets the common five."""
     if kind == TUF:
         return ["static", "breathe", "cycle", "strobe", *FOLLOW_MODES]
     out = ["static"]
+    if layout_for(kind):
+        out.append(KEYS)
     if kind == "zones":
         out.append(ZONES)
     out += ["breathe", "cycle"]
@@ -194,10 +223,10 @@ def follow_color(mode: str, cpu_temp: int | None, battery: int | None, gpu_mode:
     raise ValueError(f"not a follow mode: {mode}")
 
 
-def _send(fd: int, data: bytes) -> None:
+def _send(fd: int, data: bytes) -> int:
     buf = bytearray(REPORT_LEN)
     buf[: len(data)] = data
-    os.write(fd, bytes(buf))
+    return os.write(fd, bytes(buf))
 
 
 def _write(packets) -> None:
@@ -228,6 +257,49 @@ def apply_zones(colors) -> None:
     if find_device() is None and tuf_available():
         raise ValueError("this keyboard has no zones")
     _write((*(message("static", tuple(c), zone=i + 1) for i, c in enumerate(colors)), MSG_SET, MSG_APPLY))
+
+
+def direct_packets(colors: dict, layout: str, fill=None) -> list[bytes]:
+    """178 RGB slots. Slots no key is named for are black, or `fill` when a whole-keyboard color is meant:
+    ISO keyboards have keys the layout drawing does not (the one between Shift and Z), and a firmware static
+    color lights them. Direct colors need no B5/B4 commit."""
+    check_keys(colors, layout)
+    rgb = bytearray(bytes(fill) * 178 if fill is not None else 178 * 3)
+    for key, color in colors.items():
+        for led in keylayout.LAYOUTS[layout]["leds"][key]:
+            rgb[led * 3:led * 3 + 3] = bytes(color)
+    packets = [bytes([AURA_ID, 0xBC, 0])]
+    for start in range(0, 167, 16):
+        count = min(16, 167 - start)
+        packets.append(bytes([AURA_ID, 0xBC, 0, 1, 1, 1, start, count, 0])
+                       + rgb[start * 3:(start + count) * 3])
+    packets.append(bytes([AURA_ID, 0xBC, 0, 1, 4, 0, 0, 0, 0]) + rgb[167 * 3:])
+    return packets
+
+
+def send_direct(path: str, packets) -> None:
+    """Direct-color transport, kept here so output reports can be replaced independently."""
+    fd = os.open(hw.p(path), os.O_WRONLY)
+    try:
+        delay = 0
+        for packet in packets:
+            if delay:
+                time.sleep(delay)
+            if _send(fd, packet) != REPORT_LEN:
+                raise OSError("short Aura report write")
+            delay = 0.05 if packet == bytes([AURA_ID, 0xBC, 0]) else 0.001
+    finally:
+        os.close(fd)
+
+
+def apply_keys(colors: dict, layout: str, *, initialize: bool = True, fill=None) -> None:
+    packets = direct_packets(colors, layout, fill)
+    if not initialize:
+        packets = packets[1:]
+    dev = find_device()
+    if dev is None:
+        raise ValueError("Aura keyboard not found")
+    send_direct(dev, packets)
 
 
 def show(color: tuple[int, int, int]) -> None:
